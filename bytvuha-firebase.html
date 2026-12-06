@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Бытовуха</title>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+    import { getFirestore, collection, addDoc, getDocs, updateDoc, doc, query, orderBy, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyABZ3unxN6m72agBAbfKGlLsjbTFNe3hAg",
+      authDomain: "bytovyha-18d1c.firebaseapp.com",
+      projectId: "bytovyha-18d1c",
+      storageBucket: "bytovyha-18d1c.firebasestorage.app",
+      messagingSenderId: "573240631584",
+      appId: "1:573240631584:web:21b9b19d42891db335f745"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    let currentUser = null;
+
+    window.doSignUp = async () => {
+      const email = document.getElementById('email').value.trim();
+      const password = document.getElementById('password').value;
+      const msg = document.getElementById('auth-msg');
+      if (!email.includes('@') || password.length < 6) {
+        msg.textContent = 'Email с @ и пароль от 6 символов';
+        return;
+      }
+      msg.textContent = 'Регистрируем...';
+      try {
+        await createUserWithEmailAndPassword(auth, email, password);
+        msg.textContent = 'Успешно! Теперь нажми «Войти»';
+        msg.style.color = '#7c3aed';
+      } catch (e) {
+        msg.textContent = 'Ошибка: ' + e.message;
+      }
+    };
+
+    window.doSignIn = async () => {
+      const email = document.getElementById('email').value.trim();
+      const password = document.getElementById('password').value;
+      const msg = document.getElementById('auth-msg');
+      msg.textContent = 'Входим...';
+      try {
+        const userCredential = await signInWithEmailAndPassword(auth, email, password);
+        currentUser = userCredential.user;
+        document.getElementById('auth').classList.add('hidden');
+        document.getElementById('app').classList.remove('hidden');
+        showTab('home');
+        msg.textContent = '';
+      } catch (e) {
+        msg.textContent = 'Ошибка: ' + e.message;
+      }
+    };
+
+    window.signOutUser = async () => {
+      await signOut(auth);
+    };
+
+    window.toggleTheme = () => {
+      document.body.classList.toggle('light');
+    };
+
+    window.showTab = (tab) => {
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      event.target.closest('.nav-btn').classList.add('active');
+      loadTab(tab);
+    };
+
+    async function loadTab(tab) {
+      const content = document.getElementById('content');
+      content.innerHTML = '<p>Загрузка...</p>';
+      if (tab === 'home') await loadHome();
+      if (tab === 'tasks') await loadTasks();
+      if (tab === 'shopping') await loadShopping();
+      if (tab === 'places') await loadPlaces();
+      if (tab === 'ideas') await loadIdeas();
+    }
+
+    function isOverdue(date) {
+      if (!date) return false;
+      return new Date(date) < new Date();
+    }
+
+    async function loadHome() {
+      const tasksSnap = await getDocs(collection(db, 'tasks'));
+      const tasks = tasksSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const completed = tasks.filter(t => t.is_completed);
+      const pending = tasks.filter(t => !t.is_completed);
+
+      const shopSnap = await getDocs(collection(db, 'shopping'));
+      const shopping = shopSnap.docs.map(d => ({ id: d.id, ...d.data() })).filter(s => !s.is_bought).slice(0, 5);
+
+      const byUser = {};
+      completed.forEach(t => {
+        const uid = t.created_by || 'unknown';
+        byUser[uid] = (byUser[uid] || 0) + 1;
+      });
+
+      document.getElementById('content').innerHTML = `
+        <div class="stats">
+          <div class="stat"><div class="num">${pending.length}</div><div>Активных</div></div>
+          <div class="stat"><div class="num">${completed.length}</div><div>Выполнено</div></div>
+        </div>
+        <div class="card">
+          <h3>Кто сколько сделал</h3>
+          ${Object.keys(byUser).length ? Object.entries(byUser).map(([uid, count]) => `
+            <div class="item">Пользователь ${uid.slice(0,8)}... — <strong>${count}</strong></div>
+          `).join('') : '<p style="color:var(--text-muted)">Пока никто не выполнил дел</p>'}
+        </div>
+        <div class="card">
+          <h3>Активные дела</h3>
+          ${pending.length ? pending.slice(0,5).map(t => `
+            <div class="task-item ${isOverdue(t.due_date) ? 'overdue' : ''}">${t.title}</div>
+          `).join('') : '<p style="color:var(--text-muted)">Нет активных дел</p>'}
+        </div>
+        <div class="card">
+          <h3>Покупки</h3>
+          ${shopping.length ? shopping.map(s => `<div class="item">${s.name}</div>`).join('') : '<p style="color:var(--text-muted)">Список пуст</p>'}
+        </div>
+      `;
+    }
+
+    async function loadTasks() {
+      const snap = await getDocs(query(collection(db, 'tasks'), orderBy('created_at', 'desc')));
+      const tasks = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      document.getElementById('content').innerHTML = `
+        <div class="card">
+          <h3>Добавить дело</h3>
+          <input id="new-task" placeholder="Название дела">
+          <input id="new-task-due" type="date">
+          <button class="btn" onclick="addTask()">Добавить</button>
+        </div>
+        <div class="card">
+          <h3>Дела</h3>
+          ${tasks.length ? tasks.map(t => `
+            <div class="task-item ${!t.is_completed && isOverdue(t.due_date) ? 'overdue' : ''}">
+              <input type="checkbox" ${t.is_completed ? 'checked' : ''} onchange="toggleTask('${t.id}', this.checked)" style="margin-right:12px;width:20px;height:20px;">
+              <span style="${t.is_completed ? 'text-decoration:line-through;opacity:0.6' : ''}">${t.title}</span>
+              <span style="margin-left:auto;font-size:12px;color:var(--text-muted)">${t.due_date || ''}</span>
+            </div>
+          `).join('') : '<p>Нет дел</p>'}
+        </div>
+      `;
+    }
+
+    window.addTask = async () => {
+      const title = document.getElementById('new-task').value;
+      const due = document.getElementById('new-task-due').value || null;
+      if (!title) return alert('Введи название');
+      try {
+        await addDoc(collection(db, 'tasks'), {
+          title,
+          due_date: due,
+          is_completed: false,
+          created_by: currentUser.uid,
+          created_at: serverTimestamp()
+        });
+        document.getElementById('new-task').value = '';
+        document.getElementById('new-task-due').value = '';
+        loadTasks();
+      } catch (e) {
+        alert('Ошибка: ' + e.message);
+      }
+    };
+
+    window.toggleTask = async (id, completed) => {
+      await updateDoc(doc(db, 'tasks', id), {
+        is_completed: completed,
+        completed_at: completed ? new Date().toISOString() : null
+      });
+      loadTasks();
+    };
+
+    async function loadShopping() {
+      const snap = await getDocs(query(collection(db, 'shopping'), orderBy('created_at', 'desc')));
+      const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      document.getElementById('content').innerHTML = `
+        <div class="card">
+          <h3>Добавить продукт</h3>
+          <input id="new-item" placeholder="Название">
+          <input id="new-qty" placeholder="Количество (необязательно)">
+          <button class="btn" onclick="addItem()">Добавить</button>
+        </div>
+        <div class="card">
+          <h3>Список покупок</h3>
+          ${items.length ? items.map(i => `
+            <div class="item">
+              <input type="checkbox" ${i.is_bought ? 'checked' : ''} onchange="toggleItem('${i.id}', this.checked)" style="margin-right:12px;width:20px;height:20px;">
+              <span style="${i.is_bought ? 'text-decoration:line-through;opacity:0.6' : ''}">${i.name} ${i.quantity ? '('+i.quantity+')' : ''}</span>
+            </div>
+          `).join('') : '<p>Список пуст</p>'}
+        </div>
+      `;
+    }
+
+    window.addItem = async () => {
+      const name = document.getElementById('new-item').value;
+      const qty = document.getElementById('new-qty').value || null;
+      if (!name) return alert('Введи название');
+      try {
+        await addDoc(collection(db, 'shopping'), {
+          name,
+          quantity: qty,
+          is_bought: false,
+          added_by: currentUser.uid,
+          created_at: serverTimestamp()
+        });
+        document.getElementById('new-item').value = '';
+        document.getElementById('new-qty').value = '';
+        loadShopping();
+      } catch (e) {
+        alert('Ошибка: ' + e.message);
+      }
+    };
+
+    window.toggleItem = async (id, bought) => {
+      await updateDoc(doc(db, 'shopping', id), { is_bought: bought });
+      loadShopping();
+    };
+
+    async function loadPlaces() {
+      const snap = await getDocs(query(collection(db, 'places'), orderBy('created_at', 'desc')));
+      const places = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      document.getElementById('content').innerHTML = `
+        <div class="card">
+          <h3>Добавить место</h3>
+          <input id="new-place" placeholder="Название">
+          <input id="new-place-link" placeholder="Ссылка (необязательно)">
+          <input id="new-place-city" placeholder="Город">
+          <button class="btn" onclick="addPlace()">Добавить</button>
+        </div>
+        <div class="card">
+          <h3>Места и мероприятия</h3>
+          ${places.length ? places.map(p => `
+            <div class="item" style="flex-direction:column;align-items:flex-start">
+              <strong>${p.name}</strong>
+              ${p.city ? '<span style="font-size:13px;color:var(--text-muted)">'+p.city+'</span>' : ''}
+              ${p.link ? '<a href="'+p.link+'" target="_blank" style="color:var(--primary);font-size:13px">Ссылка</a>' : ''}
+            </div>
+          `).join('') : '<p>Нет мест</p>'}
+        </div>
+      `;
+    }
+
+    window.addPlace = async () => {
+      const name = document.getElementById('new-place').value;
+      const link = document.getElementById('new-place-link').value || null;
+      const city = document.getElementById('new-place-city').value || null;
+      if (!name) return alert('Введи название');
+      try {
+        await addDoc(collection(db, 'places'), {
+          name, link, city,
+          created_by: currentUser.uid,
+          created_at: serverTimestamp()
+        });
+        loadPlaces();
+      } catch (e) {
+        alert('Ошибка: ' + e.message);
+      }
+    };
+
+    async function loadIdeas() {
+      const snap = await getDocs(query(collection(db, 'ideas'), orderBy('created_at', 'desc')));
+      const ideas = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      document.getElementById('content').innerHTML = `
+        <div class="card">
+          <h3>Добавить идею</h3>
+          <input id="new-idea" placeholder="Название">
+          <textarea id="new-idea-desc" placeholder="Описание"></textarea>
+          <input id="new-idea-link" placeholder="Ссылка на источник">
+          <button class="btn" onclick="addIdea()">Добавить</button>
+        </div>
+        <div class="card">
+          <h3>Идеи</h3>
+          ${ideas.length ? ideas.map(i => `
+            <div class="item" style="flex-direction:column;align-items:flex-start">
+              <strong>${i.title}</strong>
+              ${i.description ? '<p style="font-size:14px;margin-top:4px">'+i.description+'</p>' : ''}
+              ${i.source_link ? '<a href="'+i.source_link+'" target="_blank" style="color:var(--primary);font-size:13px">Источник</a>' : ''}
+            </div>
+          `).join('') : '<p>Нет идей</p>'}
+        </div>
+      `;
+    }
+
+    window.addIdea = async () => {
+      const title = document.getElementById('new-idea').value;
+      const desc = document.getElementById('new-idea-desc').value || null;
+      const link = document.getElementById('new-idea-link').value || null;
+      if (!title) return alert('Введи название');
+      try {
+        await addDoc(collection(db, 'ideas'), {
+          title, description: desc, source_link: link,
+          created_by: currentUser.uid,
+          created_at: serverTimestamp()
+        });
+        loadIdeas();
+      } catch (e) {
+        alert('Ошибка: ' + e.message);
+      }
+    };
+
+    onAuthStateChanged(auth, (user) => {
+      if (user) {
+        currentUser = user;
+        document.getElementById('auth').classList.add('hidden');
+        document.getElementById('app').classList.remove('hidden');
+        showTab('home');
+      } else {
+        currentUser = null;
+        document.getElementById('auth').classList.remove('hidden');
+        document.getElementById('app').classList.add('hidden');
+      }
+    });
+  </script>
+  <style>
+    :root {
+      --bg: #0f0a1f;
+      --card: #1e1b2e;
+      --primary: #7c3aed;
+      --text: #f3f4f6;
+      --text-muted: #9ca3af;
+      --red: #ef4444;
+      --border: #2d2a3e;
+    }
+    .light {
+      --bg: #faf5ff;
+      --card: #ffffff;
+      --primary: #7c3aed;
+      --text: #1f2937;
+      --text-muted: #6b7280;
+      --red: #dc2626;
+      --border: #e5e7eb;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding-bottom: 70px;
+    }
+    header {
+      background: var(--card);
+      padding: 16px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 100;
+    }
+    header h1 { font-size: 20px; font-weight: 700; color: var(--primary); }
+    .theme-btn, .logout-btn {
+      background: var(--primary);
+      color: white;
+      border: none;
+      padding: 8px 14px;
+      border-radius: 20px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .logout-btn { margin-left: 8px; background: #4b5563; }
+    .content { padding: 16px; }
+    .card {
+      background: var(--card);
+      border-radius: 16px;
+      padding: 16px;
+      margin-bottom: 12px;
+      border: 1px solid var(--border);
+    }
+    .card h3 { margin-bottom: 8px; font-size: 16px; }
+    .btn {
+      background: var(--primary);
+      color: white;
+      border: none;
+      padding: 12px 20px;
+      border-radius: 12px;
+      font-size: 15px;
+      width: 100%;
+      margin-top: 10px;
+      cursor: pointer;
+    }
+    .btn-secondary { background: #4b5563; }
+    input, textarea {
+      width: 100%;
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      margin-bottom: 10px;
+      font-size: 15px;
+    }
+    .task-item, .item {
+      display: flex;
+      align-items: center;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .task-item.overdue { border-left: 4px solid var(--red); padding-left: 8px; }
+    .nav {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background: var(--card);
+      display: flex;
+      justify-content: space-around;
+      padding: 8px 0 12px;
+      border-top: 1px solid var(--border);
+      z-index: 100;
+    }
+    .nav-btn {
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      font-size: 11px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      cursor: pointer;
+    }
+    .nav-btn.active { color: var(--primary); }
+    .nav-btn span { font-size: 20px; }
+    .hidden { display: none; }
+    .auth-box { max-width: 400px; margin: 40px auto; padding: 20px; }
+    .stats { display: flex; gap: 10px; margin-bottom: 16px; }
+    .stat { flex: 1; text-align: center; background: var(--card); padding: 12px; border-radius: 12px; }
+    .stat .num { font-size: 24px; font-weight: bold; color: var(--primary); }
+  </style>
+</head>
+<body>
+  <div id="auth" class="auth-box">
+    <h2 style="text-align:center; margin-bottom:20px; color:#22c55e;">Бытовуха</h2>
+    <input type="email" id="email" placeholder="Email">
+    <input type="password" id="password" placeholder="Пароль">
+    <button class="btn" onclick="doSignIn()">Войти</button>
+    <button class="btn btn-secondary" onclick="doSignUp()">Зарегистрироваться</button>
+    <p id="auth-msg" style="text-align:center; margin-top:10px; color:var(--red);"></p>
+  </div>
+
+  <div id="app" class="hidden">
+    <header>
+      <h1>Бытовуха</h1>
+      <div>
+        <button class="theme-btn" onclick="toggleTheme()">Тема</button>
+        <button class="logout-btn" onclick="signOutUser()">Выйти</button>
+      </div>
+    </header>
+    <div class="content" id="content"></div>
+    <nav class="nav">
+      <button class="nav-btn active" onclick="showTab('home')"><span>🏠</span>Дом</button>
+      <button class="nav-btn" onclick="showTab('tasks')"><span>🧹</span>Уборка</button>
+      <button class="nav-btn" onclick="showTab('shopping')"><span>🛒</span>Покупки</button>
+      <button class="nav-btn" onclick="showTab('places')"><span>📍</span>Места</button>
+      <button class="nav-btn" onclick="showTab('ideas')"><span>💡</span>Идеи</button>
+    </nav>
+  </div>
+</body>
+</html>
