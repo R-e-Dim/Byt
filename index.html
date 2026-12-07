@@ -221,6 +221,20 @@
       loadTasks();
     };
 
+    window.clearCompleted = async () => {
+      if (!confirm('Удалить все выполненные дела?')) return;
+      try {
+        const snap = await getDocs(collection(db, 'tasks'));
+        const promises = snap.docs
+          .filter(d => d.data().is_completed)
+          .map(d => deleteDoc(doc(db, 'tasks', d.id)));
+        await Promise.all(promises);
+        loadTasks();
+      } catch (e) {
+        alert('Ошибка: ' + e.message);
+      }
+    };
+
     async function loadShopping() {
       const snap = await getDocs(query(collection(db, 'shopping'), orderBy('created_at', 'desc')));
       const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -264,6 +278,34 @@
       loadShopping();
     };
 
+    window.deleteItem = async (id) => {
+      if (!confirm('Удалить продукт?')) return;
+      await deleteDoc(doc(db, 'shopping', id));
+      loadShopping();
+    };
+
+    window.editItem = async (id, currentName, currentQty) => {
+      const newName = prompt('Название:', currentName);
+      if (newName === null) return;
+      const newQty = prompt('Количество:', currentQty || '');
+      await updateDoc(doc(db, 'shopping', id), { name: newName, quantity: newQty || null });
+      loadShopping();
+    };
+
+    window.clearBought = async () => {
+      if (!confirm('Удалить все купленные продукты?')) return;
+      try {
+        const snap = await getDocs(collection(db, 'shopping'));
+        const promises = snap.docs
+          .filter(d => d.data().is_bought)
+          .map(d => deleteDoc(doc(db, 'shopping', d.id)));
+        await Promise.all(promises);
+        loadShopping();
+      } catch (e) {
+        alert('Ошибка: ' + e.message);
+      }
+    };
+
     async function loadPlaces() {
       const snap = await getDocs(query(collection(db, 'places'), orderBy('created_at', 'desc')));
       const places = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -288,7 +330,10 @@
           </div>
           ${places.length ? places.map(p => `
             <div class="item" style="flex-direction:column;align-items:flex-start">
-              <strong>${escapeHtml(p.name)}</strong>
+              <div style="display:flex;justify-content:space-between;width:100%;align-items:center;">
+                <strong onclick="editPlace('${p.id}', '${escapeHtml(p.name)}', '${escapeHtml(p.city || '')}', '${escapeHtml(p.address || '')}', '${escapeHtml(p.link || '')}')">${escapeHtml(p.name)}</strong>
+                <button onclick="deletePlace('${p.id}')" style="background:none;border:none;color:var(--red);font-size:18px;">✕</button>
+              </div>
               ${p.city ? '<span style="font-size:13px;opacity:0.7">'+escapeHtml(p.city)+(p.address ? ', '+escapeHtml(p.address) : '')+'</span>' : ''}
               ${p.link ? '<a href="'+p.link+'" target="_blank" style="color:var(--primary);font-size:13px">Ссылка</a>' : ''}
             </div>
@@ -324,15 +369,36 @@
       const places = snap.docs.map(d => d.data()).filter(p => p.city === city);
       if (!places.length) return alert('Нет мест в этом городе');
 
-      // Формируем запрос для Яндекс.Карт
+      // Собираем точные адреса
       const points = places.map(p => {
-        const addr = p.address ? p.address : p.name;
-        return `${p.name}, ${addr}, ${city}`;
-      }).join(' | ');
+        if (p.address) return `${p.address}, ${city}`;
+        return `${p.name}, ${city}`;
+      }).join('~');
 
-      const url = 'https://yandex.ru/maps/?text=' + encodeURIComponent(points);
+      const url = 'https://yandex.ru/maps/?mode=search&text=' + encodeURIComponent(points);
       window.open(url, '_blank');
       closeMapModal();
+    };
+
+    window.deletePlace = async (id) => {
+      if (!confirm('Удалить место?')) return;
+      await deleteDoc(doc(db, 'places', id));
+      loadPlaces();
+    };
+
+    window.editPlace = async (id, name, city, address, link) => {
+      const newName = prompt('Название:', name);
+      if (newName === null) return;
+      const newCity = prompt('Город:', city || '');
+      const newAddress = prompt('Адрес:', address || '');
+      const newLink = prompt('Ссылка:', link || '');
+      await updateDoc(doc(db, 'places', id), {
+        name: newName,
+        city: newCity || null,
+        address: newAddress || null,
+        link: newLink || null
+      });
+      loadPlaces();
     };
 
     window.addPlace = async () => {
