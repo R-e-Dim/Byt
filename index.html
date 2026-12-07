@@ -9,7 +9,7 @@
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
     import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-    import { getFirestore, collection, addDoc, getDocs, updateDoc, doc, query, orderBy, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+    import { getFirestore, collection, addDoc, getDocs, updateDoc, doc, query, orderBy, serverTimestamp, deleteDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyABZ3unxN6m72agBAbfKGlLsjbTFNe3hAg",
@@ -120,6 +120,7 @@
         <div class="card">
           <h3>Добавить дело</h3>
           <input id="new-task" placeholder="Название дела">
+          <textarea id="new-task-desc" placeholder="Описание (необязательно)" style="min-height:60px;"></textarea>
           <input id="new-task-due" type="date">
           <select id="new-task-assign">
             <option value="Общее">Общее</option>
@@ -129,14 +130,26 @@
           <button class="btn" onclick="addTask()">Добавить</button>
         </div>
         <div class="card">
-          <h3>Дела</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <h3>Дела</h3>
+            <button onclick="clearCompleted()" style="background:var(--red);color:white;border:none;padding:6px 10px;border-radius:8px;font-size:12px;">Удалить выполненные</button>
+          </div>
           ${tasks.length ? tasks.map(t => `
             <div class="task-row ${!t.is_completed && isOverdue(t.due_date) ? 'overdue' : ''}">
               <input type="checkbox" ${t.is_completed ? 'checked' : ''} onchange="toggleTask('${t.id}', this.checked)" style="margin-right:12px;width:22px;height:22px;">
               <div style="flex:1">
-                <div style="${t.is_completed ? 'text-decoration:line-through;opacity:0.6' : ''}">${t.title}</div>
-                <div style="font-size:12px;opacity:0.7">${t.assigned_to || 'Общее'} ${t.completed_by ? '• сделал(а) ' + t.completed_by : ''}</div>
+                <div style="${t.is_completed ? 'text-decoration:line-through;opacity:0.6' : ''}" onclick="editTask('${t.id}', '${escapeHtml(t.title)}', '${escapeHtml(t.description || '')}', '${t.due_date || ''}', '${t.assigned_to || 'Общее'}')">${t.title}</div>
+                ${t.description ? '<div style="font-size:13px;opacity:0.8;margin-top:2px;">'+escapeHtml(t.description)+'</div>' : ''}
+                <div style="font-size:12px;opacity:0.7">${t.assigned_to || 'Общее'} ${t.completed_by ? '• сделал(а) ' + t.completed_by : ''} ${t.due_date ? '• до ' + t.due_date : ''}</div>
+                ${!t.is_completed ? `
+                  <select id="complete-who-${t.id}" style="margin-top:6px;width:auto;padding:6px 10px;">
+                    <option value="">Кто выполнил?</option>
+                    <option value="Анна">Анна</option>
+                    <option value="Илья">Илья</option>
+                  </select>
+                ` : ''}
               </div>
+              <button onclick="deleteTask('${t.id}')" style="background:none;border:none;color:var(--red);font-size:18px;margin-left:8px;">✕</button>
             </div>
           `).join('') : '<p>Нет дел</p>'}
         </div>
@@ -145,26 +158,66 @@
 
     window.addTask = async () => {
       const title = document.getElementById('new-task').value;
+      const desc = document.getElementById('new-task-desc').value || null;
       const due = document.getElementById('new-task-due').value || null;
       const assign = document.getElementById('new-task-assign').value;
       if (!title) return alert('Введи название');
+      const btn = event.target;
+      btn.disabled = true;
+      btn.textContent = 'Добавляем...';
       try {
         await addDoc(collection(db, 'tasks'), {
-          title, due_date: due, assigned_to: assign, is_completed: false,
+          title, description: desc, due_date: due, assigned_to: assign, is_completed: false,
           created_at: serverTimestamp()
         });
         document.getElementById('new-task').value = '';
+        document.getElementById('new-task-desc').value = '';
+        document.getElementById('new-task-due').value = '';
         loadTasks();
-      } catch (e) { alert('Ошибка: ' + e.message); }
+      } catch (e) { 
+        alert('Ошибка: ' + e.message); 
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Добавить';
+      }
     };
 
-    window.toggleTask = async (id, completed) => {
-      const who = prompt('Кто выполнил? (Анна / Илья)', 'Анна');
-      if (completed && !who) return;
+    window.editTask = async (id, title, desc, due, assign) => {
+      const newTitle = prompt('Название:', title);
+      if (newTitle === null) return;
+      const newDesc = prompt('Описание:', desc || '');
+      const newDue = prompt('Дедлайн (ГГГГ-ММ-ДД):', due || '');
+      const newAssign = prompt('Кому назначить (Анна / Илья / Общее):', assign || 'Общее');
       await updateDoc(doc(db, 'tasks', id), {
-        is_completed: completed,
-        completed_by: completed ? who : null
+        title: newTitle,
+        description: newDesc || null,
+        due_date: newDue || null,
+        assigned_to: newAssign || 'Общее'
       });
+      loadTasks();
+    };
+
+    function escapeHtml(str) {
+      if (!str) return '';
+      return str.replace(/&/g, '&').replace(/</g, '<').replace(/>/g, '>').replace(/"/g, '"').replace(/'/g, '&#039;');
+    }
+
+    window.toggleTask = async (id, completed) => {
+      if (!completed) {
+        await updateDoc(doc(db, 'tasks', id), { is_completed: false, completed_by: null });
+        loadTasks();
+        return;
+      }
+      // Показываем выбор кто выполнил
+      const who = document.getElementById('complete-who-' + id)?.value;
+      if (!who) return alert('Выбери, кто выполнил');
+      await updateDoc(doc(db, 'tasks', id), { is_completed: true, completed_by: who });
+      loadTasks();
+    };
+
+    window.deleteTask = async (id) => {
+      if (!confirm('Удалить дело?')) return;
+      await deleteDoc(doc(db, 'tasks', id));
       loadTasks();
     };
 
@@ -179,11 +232,15 @@
           <button class="btn" onclick="addItem()">Добавить</button>
         </div>
         <div class="card">
-          <h3>Список покупок</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <h3>Список покупок</h3>
+            <button onclick="clearBought()" style="background:var(--red);color:white;border:none;padding:6px 10px;border-radius:8px;font-size:12px;">Удалить купленные</button>
+          </div>
           ${items.length ? items.map(i => `
             <div class="item">
               <input type="checkbox" ${i.is_bought ? 'checked' : ''} onchange="toggleItem('${i.id}', this.checked)" style="margin-right:12px;width:22px;height:22px;">
-              <span style="${i.is_bought ? 'text-decoration:line-through;opacity:0.6' : ''}">${i.name} ${i.quantity ? '('+i.quantity+')' : ''}</span>
+              <span style="flex:1;${i.is_bought ? 'text-decoration:line-through;opacity:0.6' : ''}" onclick="editItem('${i.id}', '${i.name}', '${i.quantity || ''}')">${i.name} ${i.quantity ? '('+i.quantity+')' : ''}</span>
+              <button onclick="deleteItem('${i.id}')" style="background:none;border:none;color:var(--red);font-size:18px;">✕</button>
             </div>
           `).join('') : '<p>Список пуст</p>'}
         </div>
@@ -210,34 +267,86 @@
     async function loadPlaces() {
       const snap = await getDocs(query(collection(db, 'places'), orderBy('created_at', 'desc')));
       const places = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const cities = [...new Set(places.map(p => p.city).filter(Boolean))];
+
       document.getElementById('content').innerHTML = `
         <div class="card">
           <h3>Добавить место</h3>
           <input id="new-place" placeholder="Название">
-          <input id="new-place-link" placeholder="Ссылка">
-          <input id="new-place-city" placeholder="Город">
+          <input id="new-place-link" placeholder="Ссылка (необязательно)">
+          <input id="new-place-city" list="city-list" placeholder="Город">
+          <datalist id="city-list">
+            ${cities.map(c => `<option value="${escapeHtml(c)}">`).join('')}
+          </datalist>
+          <input id="new-place-address" placeholder="Адрес (необязательно)">
           <button class="btn" onclick="addPlace()">Добавить</button>
         </div>
         <div class="card">
-          <h3>Места</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <h3>Места</h3>
+            <button onclick="openMapModal()" style="background:var(--primary);color:white;border:none;padding:6px 10px;border-radius:8px;font-size:12px;">Составить карту</button>
+          </div>
           ${places.length ? places.map(p => `
             <div class="item" style="flex-direction:column;align-items:flex-start">
-              <strong>${p.name}</strong>
-              ${p.city ? '<span style="font-size:13px;opacity:0.7">'+p.city+'</span>' : ''}
+              <strong>${escapeHtml(p.name)}</strong>
+              ${p.city ? '<span style="font-size:13px;opacity:0.7">'+escapeHtml(p.city)+(p.address ? ', '+escapeHtml(p.address) : '')+'</span>' : ''}
               ${p.link ? '<a href="'+p.link+'" target="_blank" style="color:var(--primary);font-size:13px">Ссылка</a>' : ''}
             </div>
           `).join('') : '<p>Нет мест</p>'}
         </div>
+
+        <div id="map-modal" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.7);z-index:200;align-items:center;justify-content:center;">
+          <div style="background:var(--card);padding:20px;border-radius:16px;width:90%;max-width:400px;">
+            <h3 style="margin-bottom:12px;">Составить карту</h3>
+            <select id="map-city" style="margin-bottom:12px;">
+              <option value="">Выбери город</option>
+              ${cities.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}
+            </select>
+            <button class="btn" onclick="buildMap()">Показать на Яндекс.Картах</button>
+            <button class="btn btn-secondary" onclick="closeMapModal()" style="margin-top:8px;">Закрыть</button>
+          </div>
+        </div>
       `;
     }
+
+    window.openMapModal = () => {
+      document.getElementById('map-modal').style.display = 'flex';
+    };
+
+    window.closeMapModal = () => {
+      document.getElementById('map-modal').style.display = 'none';
+    };
+
+    window.buildMap = async () => {
+      const city = document.getElementById('map-city').value;
+      if (!city) return alert('Выбери город');
+      const snap = await getDocs(collection(db, 'places'));
+      const places = snap.docs.map(d => d.data()).filter(p => p.city === city);
+      if (!places.length) return alert('Нет мест в этом городе');
+
+      // Формируем запрос для Яндекс.Карт
+      const points = places.map(p => {
+        const addr = p.address ? p.address : p.name;
+        return `${p.name}, ${addr}, ${city}`;
+      }).join(' | ');
+
+      const url = 'https://yandex.ru/maps/?text=' + encodeURIComponent(points);
+      window.open(url, '_blank');
+      closeMapModal();
+    };
 
     window.addPlace = async () => {
       const name = document.getElementById('new-place').value;
       const link = document.getElementById('new-place-link').value || null;
       const city = document.getElementById('new-place-city').value || null;
+      const address = document.getElementById('new-place-address').value || null;
       if (!name) return alert('Введи название');
       try {
-        await addDoc(collection(db, 'places'), { name, link, city, created_at: serverTimestamp() });
+        await addDoc(collection(db, 'places'), { name, link, city, address, created_at: serverTimestamp() });
+        document.getElementById('new-place').value = '';
+        document.getElementById('new-place-link').value = '';
+        document.getElementById('new-place-city').value = '';
+        document.getElementById('new-place-address').value = '';
         loadPlaces();
       } catch (e) { alert('Ошибка: ' + e.message); }
     };
