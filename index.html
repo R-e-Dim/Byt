@@ -383,7 +383,7 @@
           <button class="btn-compact btn-danger-ghost" onclick="clearCompleted()">Удалить выполненные</button>
         </div>
         ${sorted.length ? sorted.map(t => {
-          const defaultWho = (t.assigned_to === 'Анна' || t.assigned_to === 'Илья') ? t.assigned_to : '';
+          const defaultWho = (t.assigned_to === 'Анна' || t.assigned_to === 'Илья' || t.assigned_to === 'Общее') ? t.assigned_to : '';
           return `
           <div class="task-row ${!t.is_completed && isOverdue(t.due_date) ? 'overdue' : ''}">
             <input class="check" type="checkbox" ${t.is_completed ? 'checked' : ''} onchange="toggleTask('${escapeHtml(t.id)}', this.checked, this)">
@@ -401,6 +401,7 @@
                   <option value="" ${defaultWho === '' ? 'selected' : ''}>Кто выполнил</option>
                   <option value="Анна" ${defaultWho === 'Анна' ? 'selected' : ''}>Анна</option>
                   <option value="Илья" ${defaultWho === 'Илья' ? 'selected' : ''}>Илья</option>
+                  <option value="Общее" ${defaultWho === 'Общее' ? 'selected' : ''}>Общее</option>
                 </select>
               ` : ''}
             </div>
