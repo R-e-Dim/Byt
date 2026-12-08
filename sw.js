@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bytovuha-v3';
+const CACHE_NAME = 'bytovuha-v4';
 const PRECACHE_URLS = [
   './',
   './index.html',
@@ -10,7 +10,9 @@ const PRECACHE_URLS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE_URLS))
+      .then((cache) => Promise.all(
+        PRECACHE_URLS.map((url) => cache.add(new Request(url, { cache: 'reload' })))
+      ))
       .then(() => self.skipWaiting())
   );
 });
@@ -28,8 +30,11 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
+  const isNav = event.request.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname.endsWith('/');
+  const netReq = isNav ? new Request(event.request, { cache: 'no-store' }) : event.request;
+
   event.respondWith(
-    fetch(event.request)
+    fetch(netReq)
       .then((response) => {
         if (response && response.ok) {
           const clone = response.clone();
