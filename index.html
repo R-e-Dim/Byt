@@ -57,6 +57,110 @@
     }
     applySavedTheme();
 
+    function showToast(message, variant = 'info') {
+      const stack = document.getElementById('toast-container');
+      if (!stack) return;
+      const toast = document.createElement('div');
+      toast.className = `toast toast-${variant}`;
+      toast.innerHTML = `<span class="toast-msg">${escapeHtml(message)}</span><button class="toast-close" type="button" aria-label="Закрыть">${ICON_DELETE}</button>`;
+      const remove = () => {
+        toast.classList.add('toast-out');
+        setTimeout(() => toast.remove(), 160);
+      };
+      toast.querySelector('.toast-close').addEventListener('click', remove);
+      stack.appendChild(toast);
+      setTimeout(remove, 3200);
+    }
+
+    function showConfirm(title, message, confirmLabel = 'Удалить') {
+      return new Promise((resolve) => {
+        const modal = document.getElementById('app-modal');
+        modal.innerHTML = `
+          <div class="modal-panel">
+            <h3 class="modal-title">${escapeHtml(title)}</h3>
+            <p class="modal-text">${escapeHtml(message)}</p>
+            <div class="modal-actions">
+              <button type="button" class="btn btn-secondary" data-action="cancel">Отмена</button>
+              <button type="button" class="btn btn-danger" data-action="confirm">${escapeHtml(confirmLabel)}</button>
+            </div>
+          </div>
+        `;
+        const close = (val) => {
+          modal.style.display = 'none';
+          modal.innerHTML = '';
+          document.removeEventListener('keydown', onKey);
+          resolve(val);
+        };
+        const onKey = (e) => { if (e.key === 'Escape') close(false); };
+        document.addEventListener('keydown', onKey);
+        modal.onclick = (e) => { if (e.target === modal) close(false); };
+        modal.querySelector('[data-action="cancel"]').onclick = () => close(false);
+        modal.querySelector('[data-action="confirm"]').onclick = () => close(true);
+        modal.style.display = 'flex';
+      });
+    }
+
+    function showEditModal(title, fields) {
+      return new Promise((resolve) => {
+        const modal = document.getElementById('app-modal');
+        const fieldsHtml = fields.map((f) => {
+          const val = f.value ?? '';
+          let control = '';
+          if (f.type === 'textarea') {
+            control = `<textarea name="${escapeHtml(f.name)}" rows="3" placeholder="${escapeHtml(f.placeholder || '')}">${escapeHtml(val)}</textarea>`;
+          } else if (f.type === 'select') {
+            control = `<select name="${escapeHtml(f.name)}">${(f.options || []).map((o) => `<option value="${escapeHtml(o)}" ${o === val ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('')}</select>`;
+          } else {
+            control = `<input type="${escapeHtml(f.type || 'text')}" name="${escapeHtml(f.name)}" value="${escapeHtml(val)}" placeholder="${escapeHtml(f.placeholder || '')}">`;
+          }
+          return `<label class="field-label">${escapeHtml(f.label)}${control}</label>`;
+        }).join('');
+
+        modal.innerHTML = `
+          <div class="modal-panel">
+            <h3 class="modal-title">${escapeHtml(title)}</h3>
+            <form id="app-edit-form">
+              ${fieldsHtml}
+              <div class="modal-actions">
+                <button type="button" class="btn btn-secondary" data-action="cancel">Отмена</button>
+                <button type="submit" class="btn">Сохранить</button>
+              </div>
+            </form>
+          </div>
+        `;
+        const close = (val) => {
+          modal.style.display = 'none';
+          modal.innerHTML = '';
+          document.removeEventListener('keydown', onKey);
+          resolve(val);
+        };
+        const onKey = (e) => { if (e.key === 'Escape') close(null); };
+        document.addEventListener('keydown', onKey);
+        modal.onclick = (e) => { if (e.target === modal) close(null); };
+        modal.querySelector('[data-action="cancel"]').onclick = () => close(null);
+
+        const form = modal.querySelector('#app-edit-form');
+        form.onsubmit = (e) => {
+          e.preventDefault();
+          const result = {};
+          for (const f of fields) {
+            const el = form.elements[f.name];
+            const v = el ? el.value.trim() : '';
+            if (f.required && !v) {
+              showToast(`Заполните поле «${f.label}»`, 'error');
+              if (el) el.focus();
+              return;
+            }
+            result[f.name] = v;
+          }
+          close(result);
+        };
+        modal.style.display = 'flex';
+        const firstInput = form.querySelector('input, textarea, select');
+        if (firstInput) firstInput.focus();
+      });
+    }
+
     function isStandalone() {
       return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
     }
@@ -314,7 +418,7 @@
       const desc = document.getElementById('new-task-desc').value.trim() || null;
       const due = document.getElementById('new-task-due').value || null;
       const assign = document.getElementById('new-task-assign').value;
-      if (!title) return alert('Введите название');
+      if (!title) return showToast('Введите название', 'error');
       if (btn) {
         btn.disabled = true;
         btn.textContent = 'Добавляем...';
@@ -326,7 +430,7 @@
         });
         await loadTasks();
       } catch (e) {
-        alert('Ошибка: ' + e.message);
+        showToast('Ошибка: ' + e.message, 'error');
         if (btn) {
           btn.disabled = false;
           btn.textContent = 'Добавить';
@@ -337,19 +441,18 @@
     window.editTask = async (id) => {
       const t = tasksMap.get(id);
       if (!t) return;
-      const newTitle = prompt('Название:', t.title || '');
-      if (newTitle === null || !newTitle.trim()) return;
-      const newDesc = prompt('Описание:', t.description || '');
-      if (newDesc === null) return;
-      const newDue = prompt('Дедлайн (ГГГГ-ММ-ДД):', t.due_date || '');
-      if (newDue === null) return;
-      const newAssign = prompt('Кому назначить (Анна / Илья / Общее):', t.assigned_to || 'Общее');
-      if (newAssign === null) return;
+      const res = await showEditModal('Редактировать дело', [
+        { name: 'title', label: 'Название', type: 'text', value: t.title || '', required: true },
+        { name: 'description', label: 'Описание', type: 'textarea', value: t.description || '' },
+        { name: 'due_date', label: 'Дедлайн', type: 'date', value: t.due_date || '' },
+        { name: 'assigned_to', label: 'Кому назначить', type: 'select', value: t.assigned_to || 'Общее', options: ['Общее', 'Анна', 'Илья'] }
+      ]);
+      if (!res) return;
       await updateDoc(doc(db, 'tasks', id), {
-        title: newTitle.trim(),
-        description: newDesc.trim() || null,
-        due_date: newDue.trim() || null,
-        assigned_to: newAssign.trim() || 'Общее'
+        title: res.title,
+        description: res.description || null,
+        due_date: res.due_date || null,
+        assigned_to: res.assigned_to || 'Общее'
       });
       loadTasks();
     };
@@ -363,20 +466,20 @@
       const who = document.getElementById('complete-who-' + id)?.value;
       if (!who) {
         loadTasks();
-        return alert('Выберите, кто выполнил');
+        return showToast('Выберите, кто выполнил дело', 'error');
       }
       await updateDoc(doc(db, 'tasks', id), { is_completed: true, completed_by: who });
       loadTasks();
     };
 
     window.deleteTask = async (id) => {
-      if (!confirm('Удалить дело?')) return;
+      if (!await showConfirm('Удалить дело', 'Дело будет удалено без возможности восстановления.')) return;
       await deleteDoc(doc(db, 'tasks', id));
       loadTasks();
     };
 
     window.clearCompleted = async () => {
-      if (!confirm('Удалить все выполненные дела?')) return;
+      if (!await showConfirm('Удалить выполненные', 'Все выполненные дела будут удалены.')) return;
       try {
         const snap = await getDocs(collection(db, 'tasks'));
         const promises = snap.docs
@@ -385,7 +488,7 @@
         await Promise.all(promises);
         loadTasks();
       } catch (e) {
-        alert('Ошибка: ' + e.message);
+        showToast('Ошибка: ' + e.message, 'error');
       }
     };
 
@@ -423,7 +526,7 @@
     window.addItem = async (btn) => {
       const name = document.getElementById('new-item').value.trim();
       const qty = document.getElementById('new-qty').value.trim() || null;
-      if (!name) return alert('Введите название');
+      if (!name) return showToast('Введите название', 'error');
       if (btn) {
         btn.disabled = true;
         btn.textContent = 'Добавляем...';
@@ -432,7 +535,7 @@
         await addDoc(collection(db, 'shopping'), { name, quantity: qty, is_bought: false, created_at: serverTimestamp() });
         await loadShopping();
       } catch (e) {
-        alert('Ошибка: ' + e.message);
+        showToast('Ошибка: ' + e.message, 'error');
         if (btn) {
           btn.disabled = false;
           btn.textContent = 'Добавить';
@@ -446,7 +549,7 @@
     };
 
     window.deleteItem = async (id) => {
-      if (!confirm('Удалить продукт?')) return;
+      if (!await showConfirm('Удалить продукт', 'Продукт будет удалён из списка покупок.')) return;
       await deleteDoc(doc(db, 'shopping', id));
       loadShopping();
     };
@@ -454,16 +557,17 @@
     window.editItem = async (id) => {
       const i = shoppingMap.get(id);
       if (!i) return;
-      const newName = prompt('Название:', i.name || '');
-      if (newName === null || !newName.trim()) return;
-      const newQty = prompt('Количество:', i.quantity || '');
-      if (newQty === null) return;
-      await updateDoc(doc(db, 'shopping', id), { name: newName.trim(), quantity: newQty.trim() || null });
+      const res = await showEditModal('Редактировать продукт', [
+        { name: 'name', label: 'Название', type: 'text', value: i.name || '', required: true },
+        { name: 'quantity', label: 'Количество', type: 'text', value: i.quantity || '' }
+      ]);
+      if (!res) return;
+      await updateDoc(doc(db, 'shopping', id), { name: res.name, quantity: res.quantity || null });
       loadShopping();
     };
 
     window.clearBought = async () => {
-      if (!confirm('Удалить все купленные продукты?')) return;
+      if (!await showConfirm('Удалить купленные', 'Все отмеченные продукты будут удалены.')) return;
       try {
         const snap = await getDocs(collection(db, 'shopping'));
         const promises = snap.docs
@@ -472,7 +576,7 @@
         await Promise.all(promises);
         loadShopping();
       } catch (e) {
-        alert('Ошибка: ' + e.message);
+        showToast('Ошибка: ' + e.message, 'error');
       }
     };
 
@@ -573,9 +677,9 @@
 
     window.buildMap = async () => {
       const city = document.getElementById('map-city').value;
-      if (!city) return alert('Выберите город');
+      if (!city) return showToast('Выберите город', 'error');
       const places = allPlaces.filter(p => p.city === city);
-      if (!places.length) return alert('Нет мест в этом городе');
+      if (!places.length) return showToast('Нет мест в этом городе', 'info');
 
       let listHtml = '<ul class="modal-list">';
       places.forEach(p => {
@@ -597,7 +701,7 @@
     };
 
     window.deletePlace = async (id) => {
-      if (!confirm('Удалить место?')) return;
+      if (!await showConfirm('Удалить место', 'Место будет удалено из списка.')) return;
       await deleteDoc(doc(db, 'places', id));
       loadPlaces();
     };
@@ -605,19 +709,18 @@
     window.editPlace = async (id) => {
       const p = placesMap.get(id);
       if (!p) return;
-      const newName = prompt('Название:', p.name || '');
-      if (newName === null || !newName.trim()) return;
-      const newCity = prompt('Город:', p.city || '');
-      if (newCity === null) return;
-      const newAddress = prompt('Адрес:', p.address || '');
-      if (newAddress === null) return;
-      const newLink = prompt('Ссылка:', p.link || '');
-      if (newLink === null) return;
+      const res = await showEditModal('Редактировать место', [
+        { name: 'name', label: 'Название', type: 'text', value: p.name || '', required: true },
+        { name: 'city', label: 'Город', type: 'text', value: p.city || '' },
+        { name: 'address', label: 'Адрес', type: 'text', value: p.address || '' },
+        { name: 'link', label: 'Ссылка', type: 'text', value: p.link || '' }
+      ]);
+      if (!res) return;
       await updateDoc(doc(db, 'places', id), {
-        name: newName.trim(),
-        city: newCity.trim() || null,
-        address: newAddress.trim() || null,
-        link: newLink.trim() || null
+        name: res.name,
+        city: res.city || null,
+        address: res.address || null,
+        link: res.link || null
       });
       loadPlaces();
     };
@@ -627,7 +730,7 @@
       const link = document.getElementById('new-place-link').value.trim() || null;
       const city = document.getElementById('new-place-city').value.trim() || null;
       const address = document.getElementById('new-place-address').value.trim() || null;
-      if (!name) return alert('Введите название');
+      if (!name) return showToast('Введите название', 'error');
       if (btn) {
         btn.disabled = true;
         btn.textContent = 'Добавляем...';
@@ -636,7 +739,7 @@
         await addDoc(collection(db, 'places'), { name, link, city, address, created_at: serverTimestamp() });
         await loadPlaces();
       } catch (e) {
-        alert('Ошибка: ' + e.message);
+        showToast('Ошибка: ' + e.message, 'error');
         if (btn) {
           btn.disabled = false;
           btn.textContent = 'Добавить';
@@ -684,7 +787,7 @@
       const title = document.getElementById('new-idea').value.trim();
       const desc = document.getElementById('new-idea-desc').value.trim() || null;
       const link = document.getElementById('new-idea-link').value.trim() || null;
-      if (!title) return alert('Введите название');
+      if (!title) return showToast('Введите название', 'error');
       if (btn) {
         btn.disabled = true;
         btn.textContent = 'Добавляем...';
@@ -693,7 +796,7 @@
         await addDoc(collection(db, 'ideas'), { title, description: desc, source_link: link, created_at: serverTimestamp() });
         await loadIdeas();
       } catch (e) {
-        alert('Ошибка: ' + e.message);
+        showToast('Ошибка: ' + e.message, 'error');
         if (btn) {
           btn.disabled = false;
           btn.textContent = 'Добавить';
@@ -704,22 +807,22 @@
     window.editIdea = async (id) => {
       const i = ideasMap.get(id);
       if (!i) return;
-      const newTitle = prompt('Название:', i.title || '');
-      if (newTitle === null || !newTitle.trim()) return;
-      const newDesc = prompt('Описание:', i.description || '');
-      if (newDesc === null) return;
-      const newLink = prompt('Ссылка:', i.source_link || '');
-      if (newLink === null) return;
+      const res = await showEditModal('Редактировать идею', [
+        { name: 'title', label: 'Название', type: 'text', value: i.title || '', required: true },
+        { name: 'description', label: 'Описание', type: 'textarea', value: i.description || '' },
+        { name: 'source_link', label: 'Ссылка', type: 'text', value: i.source_link || '' }
+      ]);
+      if (!res) return;
       await updateDoc(doc(db, 'ideas', id), {
-        title: newTitle.trim(),
-        description: newDesc.trim() || null,
-        source_link: newLink.trim() || null
+        title: res.title,
+        description: res.description || null,
+        source_link: res.source_link || null
       });
       loadIdeas();
     };
 
     window.deleteIdea = async (id) => {
-      if (!confirm('Удалить идею?')) return;
+      if (!await showConfirm('Удалить идею', 'Идея будет удалена из списка.')) return;
       await deleteDoc(doc(db, 'ideas', id));
       loadIdeas();
     };
@@ -1307,6 +1410,90 @@
     }
 
     .modal-list li { margin-bottom: 6px; }
+
+    .modal-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .modal-actions .btn-secondary {
+      margin-top: 0;
+    }
+
+    .btn-danger {
+      background: var(--red);
+      color: #fdfbf7;
+    }
+
+    .field-label {
+      display: block;
+      font-size: 13px;
+      color: var(--text-secondary);
+      margin-bottom: 4px;
+    }
+
+    .field-label input, .field-label textarea, .field-label select {
+      margin-top: 6px;
+    }
+
+    .toast-stack {
+      position: fixed;
+      left: 50%;
+      bottom: 84px;
+      transform: translateX(-50%);
+      width: calc(100% - 32px);
+      max-width: 528px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 300;
+      pointer-events: none;
+    }
+
+    .toast {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--surface-raised);
+      border: 1px solid var(--border-strong);
+      border-left: 3px solid var(--accent);
+      color: var(--text);
+      font-size: 14px;
+      transition: opacity 150ms var(--ease), transform 150ms var(--ease);
+    }
+
+    .toast-error {
+      border-left-color: var(--red);
+    }
+
+    .toast-out {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+
+    .toast-msg {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .toast-close {
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 4px;
+    }
+
+    .toast-close:hover { color: var(--text); }
   </style>
 </head>
 <body>
@@ -1380,5 +1567,8 @@
       <button class="btn" onclick="closeIosInstallModal()">Понятно</button>
     </div>
   </div>
+
+  <div id="app-modal" class="modal-backdrop" role="dialog" aria-modal="true"></div>
+  <div id="toast-container" class="toast-stack" aria-live="polite"></div>
 </body>
 </html>
