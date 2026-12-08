@@ -18,7 +18,7 @@
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
     import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-    import { getFirestore, collection, addDoc, getDocs, updateDoc, doc, query, orderBy, serverTimestamp, deleteDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+    import { getFirestore, collection, addDoc, getDocs, updateDoc, doc, query, orderBy, serverTimestamp, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyABZ3unxN6m72agBAbfKGlLsjbTFNe3hAg",
@@ -35,6 +35,15 @@
 
     let currentUser = null;
     let deferredInstallPrompt = null;
+    let activeUnsub = null;
+    let selectedPlaceCity = '';
+
+    function clearListener() {
+      if (activeUnsub) {
+        activeUnsub();
+        activeUnsub = null;
+      }
+    }
 
     // Общий аккаунт
     const SHARED_EMAIL = "asedelnikova853@gmail.com";
@@ -239,14 +248,15 @@
     };
 
     async function loadTab(tab) {
+      clearListener();
       const content = document.getElementById('content');
       content.innerHTML = '<div class="state-msg">Загрузка...</div>';
       try {
-        if (tab === 'home') await loadHome();
-        else if (tab === 'tasks') await loadTasks();
-        else if (tab === 'shopping') await loadShopping();
-        else if (tab === 'places') await loadPlaces();
-        else if (tab === 'ideas') await loadIdeas();
+        if (tab === 'home') loadHome();
+        else if (tab === 'tasks') loadTasks();
+        else if (tab === 'shopping') loadShopping();
+        else if (tab === 'places') loadPlaces();
+        else if (tab === 'ideas') loadIdeas();
       } catch (e) {
         content.innerHTML = '<div class="state-msg state-error">Ошибка: ' + escapeHtml(e.message) + '</div>';
       }
@@ -284,12 +294,15 @@
       return 'https://' + trimmed;
     }
 
-    async function loadHome() {
-      try {
-        const tasksSnap = await getDocs(collection(db, 'tasks'));
+    function loadHome() {
+      activeUnsub = onSnapshot(collection(db, 'tasks'), (tasksSnap) => {
         const tasks = tasksSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         const completed = tasks.filter(t => t.is_completed);
-        const pending = tasks.filter(t => !t.is_completed);
+        const pending = tasks.filter(t => !t.is_completed).sort((a, b) => {
+          const ao = isOverdue(a.due_date) ? 0 : 1;
+          const bo = isOverdue(b.due_date) ? 0 : 1;
+          return ao - bo;
+        });
 
         const stats = { 'Анна': 0, 'Илья': 0, 'Общее': 0 };
         completed.forEach(t => {
@@ -352,17 +365,53 @@
             `).join('') : '<p class="empty-note">Пока нет активных дел. Добавьте в разделе «Уборка»</p>'}
           </div>
         `;
-      } catch (e) {
+      }, (e) => {
         document.getElementById('content').innerHTML = '<div class="state-msg state-error">Ошибка загрузки: ' + escapeHtml(e.message) + '</div>';
-      }
+      });
     }
 
-    async function loadTasks() {
-      const snap = await getDocs(query(collection(db, 'tasks'), orderBy('created_at', 'desc')));
-      const tasks = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      tasksMap.clear();
-      tasks.forEach(t => tasksMap.set(t.id, t));
+    function renderTasksList(tasks) {
+      const card = document.getElementById('tasks-list-card');
+      if (!card) return;
+      const sorted = [...tasks].sort((a, b) => {
+        const rank = (t) => (t.is_completed ? 2 : (isOverdue(t.due_date) ? 0 : 1));
+        return rank(a) - rank(b);
+      });
+      card.innerHTML = `
+        <div class="card-head">
+          <h3>Дела</h3>
+          <button class="btn-compact btn-danger-ghost" onclick="clearCompleted()">Удалить выполненные</button>
+        </div>
+        ${sorted.length ? sorted.map(t => {
+          const defaultWho = (t.assigned_to === 'Анна' || t.assigned_to === 'Илья') ? t.assigned_to : '';
+          return `
+          <div class="task-row ${!t.is_completed && isOverdue(t.due_date) ? 'overdue' : ''}">
+            <input class="check" type="checkbox" ${t.is_completed ? 'checked' : ''} onchange="toggleTask('${escapeHtml(t.id)}', this.checked, this)">
+            <div class="row-main">
+              <div class="row-title ${t.is_completed ? 'is-done' : ''}" onclick="editTask('${escapeHtml(t.id)}')">${escapeHtml(t.title)}</div>
+              ${t.description ? `<div class="row-desc">${escapeHtml(t.description)}</div>` : ''}
+              <div class="row-meta">
+                <span>${escapeHtml(t.assigned_to || 'Общее')}</span>
+                ${t.completed_by ? `<span>сделал(а) ${escapeHtml(t.completed_by)}</span>` : ''}
+                ${t.due_date ? `<span class="meta-mono">до ${escapeHtml(t.due_date)}</span>` : ''}
+                ${!t.is_completed && isOverdue(t.due_date) ? `<span class="badge-overdue">Просрочено</span>` : ''}
+              </div>
+              ${!t.is_completed ? `
+                <select id="complete-who-${escapeHtml(t.id)}" class="select-inline">
+                  <option value="" ${defaultWho === '' ? 'selected' : ''}>Кто выполнил</option>
+                  <option value="Анна" ${defaultWho === 'Анна' ? 'selected' : ''}>Анна</option>
+                  <option value="Илья" ${defaultWho === 'Илья' ? 'selected' : ''}>Илья</option>
+                </select>
+              ` : ''}
+            </div>
+            <button class="icon-btn-del" onclick="deleteTask('${escapeHtml(t.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+          </div>
+        `;
+        }).join('') : '<p class="empty-note">Нет дел</p>'}
+      `;
+    }
 
+    function loadTasks() {
       document.getElementById('content').innerHTML = `
         <div class="card">
           <div class="card-head"><h3>Новое дело</h3></div>
@@ -378,39 +427,19 @@
           </div>
           <button class="btn" onclick="addTask(this)">Добавить</button>
         </div>
-        <div class="card">
-          <div class="card-head">
-            <h3>Дела</h3>
-            <button class="btn-compact btn-danger-ghost" onclick="clearCompleted()">Удалить выполненные</button>
-          </div>
-          ${tasks.length ? tasks.map(t => {
-            const defaultWho = (t.assigned_to === 'Анна' || t.assigned_to === 'Илья') ? t.assigned_to : '';
-            return `
-            <div class="task-row ${!t.is_completed && isOverdue(t.due_date) ? 'overdue' : ''}">
-              <input class="check" type="checkbox" ${t.is_completed ? 'checked' : ''} onchange="toggleTask('${escapeHtml(t.id)}', this.checked)">
-              <div class="row-main">
-                <div class="row-title ${t.is_completed ? 'is-done' : ''}" onclick="editTask('${escapeHtml(t.id)}')">${escapeHtml(t.title)}</div>
-                ${t.description ? `<div class="row-desc">${escapeHtml(t.description)}</div>` : ''}
-                <div class="row-meta">
-                  <span>${escapeHtml(t.assigned_to || 'Общее')}</span>
-                  ${t.completed_by ? `<span>сделал(а) ${escapeHtml(t.completed_by)}</span>` : ''}
-                  ${t.due_date ? `<span class="meta-mono">до ${escapeHtml(t.due_date)}</span>` : ''}
-                  ${!t.is_completed && isOverdue(t.due_date) ? `<span class="badge-overdue">Просрочено</span>` : ''}
-                </div>
-                ${!t.is_completed ? `
-                  <select id="complete-who-${escapeHtml(t.id)}" class="select-inline">
-                    <option value="" ${defaultWho === '' ? 'selected' : ''}>Кто выполнил</option>
-                    <option value="Анна" ${defaultWho === 'Анна' ? 'selected' : ''}>Анна</option>
-                    <option value="Илья" ${defaultWho === 'Илья' ? 'selected' : ''}>Илья</option>
-                  </select>
-                ` : ''}
-              </div>
-              <button class="icon-btn-del" onclick="deleteTask('${escapeHtml(t.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
-            </div>
-          `;
-          }).join('') : '<p class="empty-note">Нет дел</p>'}
+        <div class="card" id="tasks-list-card">
+          <div class="state-msg">Загрузка...</div>
         </div>
       `;
+
+      activeUnsub = onSnapshot(query(collection(db, 'tasks'), orderBy('created_at', 'desc')), (snap) => {
+        const tasks = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        tasksMap.clear();
+        tasks.forEach(t => tasksMap.set(t.id, t));
+        renderTasksList(tasks);
+      }, (e) => {
+        showToast('Ошибка: ' + e.message, 'error');
+      });
     }
 
     window.addTask = async (btn) => {
@@ -428,9 +457,12 @@
           title, description: desc, due_date: due, assigned_to: assign, is_completed: false,
           created_at: serverTimestamp()
         });
-        await loadTasks();
+        document.getElementById('new-task').value = '';
+        document.getElementById('new-task-desc').value = '';
+        document.getElementById('new-task-due').value = '';
       } catch (e) {
         showToast('Ошибка: ' + e.message, 'error');
+      } finally {
         if (btn) {
           btn.disabled = false;
           btn.textContent = 'Добавить';
@@ -454,28 +486,24 @@
         due_date: res.due_date || null,
         assigned_to: res.assigned_to || 'Общее'
       });
-      loadTasks();
     };
 
-    window.toggleTask = async (id, completed) => {
+    window.toggleTask = async (id, completed, checkbox) => {
       if (!completed) {
         await updateDoc(doc(db, 'tasks', id), { is_completed: false, completed_by: null });
-        loadTasks();
         return;
       }
       const who = document.getElementById('complete-who-' + id)?.value;
       if (!who) {
-        loadTasks();
+        if (checkbox) checkbox.checked = false;
         return showToast('Выберите, кто выполнил дело', 'error');
       }
       await updateDoc(doc(db, 'tasks', id), { is_completed: true, completed_by: who });
-      loadTasks();
     };
 
     window.deleteTask = async (id) => {
       if (!await showConfirm('Удалить дело', 'Дело будет удалено без возможности восстановления.')) return;
       await deleteDoc(doc(db, 'tasks', id));
-      loadTasks();
     };
 
     window.clearCompleted = async () => {
@@ -486,18 +514,31 @@
           .filter(d => d.data().is_completed)
           .map(d => deleteDoc(doc(db, 'tasks', d.id)));
         await Promise.all(promises);
-        loadTasks();
       } catch (e) {
         showToast('Ошибка: ' + e.message, 'error');
       }
     };
 
-    async function loadShopping() {
-      const snap = await getDocs(query(collection(db, 'shopping'), orderBy('created_at', 'desc')));
-      const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      shoppingMap.clear();
-      items.forEach(i => shoppingMap.set(i.id, i));
+    function renderShoppingList(items) {
+      const card = document.getElementById('shopping-list-card');
+      if (!card) return;
+      const sorted = [...items].sort((a, b) => Number(Boolean(a.is_bought)) - Number(Boolean(b.is_bought)));
+      card.innerHTML = `
+        <div class="card-head">
+          <h3>Список покупок</h3>
+          <button class="btn-compact btn-danger-ghost" onclick="clearBought()">Удалить купленные</button>
+        </div>
+        ${sorted.length ? sorted.map(i => `
+          <div class="item">
+            <input class="check" type="checkbox" ${i.is_bought ? 'checked' : ''} onchange="toggleItem('${escapeHtml(i.id)}', this.checked)">
+            <span class="row-title row-main ${i.is_bought ? 'is-done' : ''}" onclick="editItem('${escapeHtml(i.id)}')">${escapeHtml(i.name)}${i.quantity ? ` <span class="row-qty">${escapeHtml(i.quantity)}</span>` : ''}</span>
+            <button class="icon-btn-del" onclick="deleteItem('${escapeHtml(i.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+          </div>
+        `).join('') : '<p class="empty-note">Список пуст</p>'}
+      `;
+    }
 
+    function loadShopping() {
       document.getElementById('content').innerHTML = `
         <div class="card">
           <div class="card-head"><h3>Добавить продукт</h3></div>
@@ -507,20 +548,19 @@
           </div>
           <button class="btn" onclick="addItem(this)">Добавить</button>
         </div>
-        <div class="card">
-          <div class="card-head">
-            <h3>Список покупок</h3>
-            <button class="btn-compact btn-danger-ghost" onclick="clearBought()">Удалить купленные</button>
-          </div>
-          ${items.length ? items.map(i => `
-            <div class="item">
-              <input class="check" type="checkbox" ${i.is_bought ? 'checked' : ''} onchange="toggleItem('${escapeHtml(i.id)}', this.checked)">
-              <span class="row-title row-main ${i.is_bought ? 'is-done' : ''}" onclick="editItem('${escapeHtml(i.id)}')">${escapeHtml(i.name)}${i.quantity ? ` <span class="row-qty">${escapeHtml(i.quantity)}</span>` : ''}</span>
-              <button class="icon-btn-del" onclick="deleteItem('${escapeHtml(i.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
-            </div>
-          `).join('') : '<p class="empty-note">Список пуст</p>'}
+        <div class="card" id="shopping-list-card">
+          <div class="state-msg">Загрузка...</div>
         </div>
       `;
+
+      activeUnsub = onSnapshot(query(collection(db, 'shopping'), orderBy('created_at', 'desc')), (snap) => {
+        const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        shoppingMap.clear();
+        items.forEach(i => shoppingMap.set(i.id, i));
+        renderShoppingList(items);
+      }, (e) => {
+        showToast('Ошибка: ' + e.message, 'error');
+      });
     }
 
     window.addItem = async (btn) => {
@@ -533,9 +573,11 @@
       }
       try {
         await addDoc(collection(db, 'shopping'), { name, quantity: qty, is_bought: false, created_at: serverTimestamp() });
-        await loadShopping();
+        document.getElementById('new-item').value = '';
+        document.getElementById('new-qty').value = '';
       } catch (e) {
         showToast('Ошибка: ' + e.message, 'error');
+      } finally {
         if (btn) {
           btn.disabled = false;
           btn.textContent = 'Добавить';
@@ -545,13 +587,11 @@
 
     window.toggleItem = async (id, bought) => {
       await updateDoc(doc(db, 'shopping', id), { is_bought: bought });
-      loadShopping();
     };
 
     window.deleteItem = async (id) => {
       if (!await showConfirm('Удалить продукт', 'Продукт будет удалён из списка покупок.')) return;
       await deleteDoc(doc(db, 'shopping', id));
-      loadShopping();
     };
 
     window.editItem = async (id) => {
@@ -563,7 +603,6 @@
       ]);
       if (!res) return;
       await updateDoc(doc(db, 'shopping', id), { name: res.name, quantity: res.quantity || null });
-      loadShopping();
     };
 
     window.clearBought = async () => {
@@ -574,7 +613,6 @@
           .filter(d => d.data().is_bought)
           .map(d => deleteDoc(doc(db, 'shopping', d.id)));
         await Promise.all(promises);
-        loadShopping();
       } catch (e) {
         showToast('Ошибка: ' + e.message, 'error');
       }
@@ -589,14 +627,64 @@
       if (select && [...select.options].some(o => o.value === val)) select.value = val;
     };
 
-    async function loadPlaces() {
-      const snap = await getDocs(query(collection(db, 'places'), orderBy('created_at', 'desc')));
-      allPlaces = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      placesMap.clear();
-      allPlaces.forEach(p => placesMap.set(p.id, p));
-      const places = allPlaces;
-      const cities = [...new Set(places.map(p => p.city).filter(Boolean))];
+    window.filterPlacesByCity = (city) => {
+      selectedPlaceCity = city;
+      renderPlacesList();
+    };
 
+    function renderPlacesList() {
+      const cities = [...new Set(allPlaces.map(p => p.city).filter(Boolean))];
+      if (selectedPlaceCity && !cities.includes(selectedPlaceCity)) {
+        selectedPlaceCity = '';
+      }
+      const cityOptionsHtml = cities.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+
+      const addSelect = document.getElementById('new-place-city-select');
+      if (addSelect) {
+        const prev = addSelect.value;
+        addSelect.innerHTML = `<option value="">Выберите город</option>${cityOptionsHtml}`;
+        if (prev && cities.includes(prev)) addSelect.value = prev;
+      }
+
+      const mapSelect = document.getElementById('map-city');
+      if (mapSelect) {
+        const prev = mapSelect.value;
+        mapSelect.innerHTML = `<option value="">Выберите город</option>${cityOptionsHtml}`;
+        if (prev && cities.includes(prev)) mapSelect.value = prev;
+      }
+
+      const card = document.getElementById('places-list-card');
+      if (!card) return;
+      const filtered = selectedPlaceCity ? allPlaces.filter(p => p.city === selectedPlaceCity) : allPlaces;
+
+      card.innerHTML = `
+        <div class="card-head">
+          <h3>Места</h3>
+          <button class="btn-compact btn-secondary-inline" onclick="openMapModal()">Составить карту</button>
+        </div>
+        ${cities.length ? `
+          <select id="places-city-filter" onchange="filterPlacesByCity(this.value)">
+            <option value="">Все города (${allPlaces.length})</option>
+            ${cities.map(c => `<option value="${escapeHtml(c)}" ${c === selectedPlaceCity ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+          </select>
+        ` : ''}
+        ${filtered.length ? filtered.map(p => {
+          const href = safeUrl(p.link);
+          return `
+          <div class="item item-col">
+            <div class="item-top">
+              <strong class="row-title" onclick="editPlace('${escapeHtml(p.id)}')">${escapeHtml(p.name)}</strong>
+              <button class="icon-btn-del" onclick="deletePlace('${escapeHtml(p.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+            </div>
+            ${p.city ? `<span class="row-meta">${escapeHtml(p.city)}${p.address ? ', ' + escapeHtml(p.address) : ''}</span>` : ''}
+            ${href ? `<a class="ext-link" href="${escapeHtml(href)}" target="_blank" rel="noopener">Ссылка ${ICON_LINK}</a>` : ''}
+          </div>
+        `;
+        }).join('') : '<p class="empty-note">Нет мест</p>'}
+      `;
+    }
+
+    function loadPlaces() {
       document.getElementById('content').innerHTML = `
         <div class="card">
           <div class="card-head"><h3>Добавить место</h3></div>
@@ -604,31 +692,14 @@
           <input id="new-place-link" placeholder="Ссылка (необязательно)">
           <select id="new-place-city-select" onchange="onCityChange(this.value)">
             <option value="">Выберите город</option>
-            ${cities.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}
           </select>
           <input id="new-place-city" placeholder="Город (или выберите выше)" oninput="onCityChange(this.value)">
           <input id="new-place-address" placeholder="Адрес" oninput="searchAddress(this.value)" list="address-suggestions">
           <datalist id="address-suggestions"></datalist>
           <button class="btn" onclick="addPlace(this)">Добавить</button>
         </div>
-        <div class="card">
-          <div class="card-head">
-            <h3>Места</h3>
-            <button class="btn-compact btn-secondary-inline" onclick="openMapModal()">Составить карту</button>
-          </div>
-          ${places.length ? places.map(p => {
-            const href = safeUrl(p.link);
-            return `
-            <div class="item item-col">
-              <div class="item-top">
-                <strong class="row-title" onclick="editPlace('${escapeHtml(p.id)}')">${escapeHtml(p.name)}</strong>
-                <button class="icon-btn-del" onclick="deletePlace('${escapeHtml(p.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
-              </div>
-              ${p.city ? `<span class="row-meta">${escapeHtml(p.city)}${p.address ? ', ' + escapeHtml(p.address) : ''}</span>` : ''}
-              ${href ? `<a class="ext-link" href="${escapeHtml(href)}" target="_blank" rel="noopener">Ссылка ${ICON_LINK}</a>` : ''}
-            </div>
-          `;
-          }).join('') : '<p class="empty-note">Нет мест</p>'}
+        <div class="card" id="places-list-card">
+          <div class="state-msg">Загрузка...</div>
         </div>
 
         <div id="map-modal" class="modal-backdrop">
@@ -636,13 +707,21 @@
             <h3 class="modal-title">Составить карту</h3>
             <select id="map-city">
               <option value="">Выберите город</option>
-              ${cities.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}
             </select>
             <button class="btn" onclick="buildMap()">Показать на Яндекс.Картах</button>
             <button class="btn btn-secondary" onclick="closeMapModal()">Закрыть</button>
           </div>
         </div>
       `;
+
+      activeUnsub = onSnapshot(query(collection(db, 'places'), orderBy('created_at', 'desc')), (snap) => {
+        allPlaces = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        placesMap.clear();
+        allPlaces.forEach(p => placesMap.set(p.id, p));
+        renderPlacesList();
+      }, (e) => {
+        showToast('Ошибка: ' + e.message, 'error');
+      });
     }
 
     let addressTimeout;
@@ -703,7 +782,6 @@
     window.deletePlace = async (id) => {
       if (!await showConfirm('Удалить место', 'Место будет удалено из списка.')) return;
       await deleteDoc(doc(db, 'places', id));
-      loadPlaces();
     };
 
     window.editPlace = async (id) => {
@@ -722,7 +800,6 @@
         address: res.address || null,
         link: res.link || null
       });
-      loadPlaces();
     };
 
     window.addPlace = async (btn) => {
@@ -737,9 +814,15 @@
       }
       try {
         await addDoc(collection(db, 'places'), { name, link, city, address, created_at: serverTimestamp() });
-        await loadPlaces();
+        document.getElementById('new-place').value = '';
+        document.getElementById('new-place-link').value = '';
+        document.getElementById('new-place-city').value = '';
+        document.getElementById('new-place-address').value = '';
+        const sel = document.getElementById('new-place-city-select');
+        if (sel) sel.value = '';
       } catch (e) {
         showToast('Ошибка: ' + e.message, 'error');
+      } finally {
         if (btn) {
           btn.disabled = false;
           btn.textContent = 'Добавить';
@@ -747,12 +830,31 @@
       }
     };
 
-    async function loadIdeas() {
-      const snap = await getDocs(query(collection(db, 'ideas'), orderBy('created_at', 'desc')));
-      const ideas = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      ideasMap.clear();
-      ideas.forEach(i => ideasMap.set(i.id, i));
+    function renderIdeasList(ideas) {
+      const card = document.getElementById('ideas-list-card');
+      if (!card) return;
+      card.innerHTML = `
+        <div class="card-head">
+          <h3>Идеи</h3>
+          <span class="meta-mono">${ideas.length}</span>
+        </div>
+        ${ideas.length ? ideas.map(i => {
+          const href = safeUrl(i.source_link);
+          return `
+          <div class="item item-col">
+            <div class="item-top">
+              <strong class="row-title" onclick="editIdea('${escapeHtml(i.id)}')">${escapeHtml(i.title)}</strong>
+              <button class="icon-btn-del" onclick="deleteIdea('${escapeHtml(i.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+            </div>
+            ${i.description ? `<p class="row-desc">${escapeHtml(i.description)}</p>` : ''}
+            ${href ? `<a class="ext-link" href="${escapeHtml(href)}" target="_blank" rel="noopener">Источник ${ICON_LINK}</a>` : ''}
+          </div>
+        `;
+        }).join('') : '<p class="empty-note">Нет идей</p>'}
+      `;
+    }
 
+    function loadIdeas() {
       document.getElementById('content').innerHTML = `
         <div class="card">
           <div class="card-head"><h3>Добавить идею</h3></div>
@@ -761,26 +863,19 @@
           <input id="new-idea-link" placeholder="Ссылка">
           <button class="btn" onclick="addIdea(this)">Добавить</button>
         </div>
-        <div class="card">
-          <div class="card-head">
-            <h3>Идеи</h3>
-            <span class="meta-mono">${ideas.length}</span>
-          </div>
-          ${ideas.length ? ideas.map(i => {
-            const href = safeUrl(i.source_link);
-            return `
-            <div class="item item-col">
-              <div class="item-top">
-                <strong class="row-title" onclick="editIdea('${escapeHtml(i.id)}')">${escapeHtml(i.title)}</strong>
-                <button class="icon-btn-del" onclick="deleteIdea('${escapeHtml(i.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
-              </div>
-              ${i.description ? `<p class="row-desc">${escapeHtml(i.description)}</p>` : ''}
-              ${href ? `<a class="ext-link" href="${escapeHtml(href)}" target="_blank" rel="noopener">Источник ${ICON_LINK}</a>` : ''}
-            </div>
-          `;
-          }).join('') : '<p class="empty-note">Нет идей</p>'}
+        <div class="card" id="ideas-list-card">
+          <div class="state-msg">Загрузка...</div>
         </div>
       `;
+
+      activeUnsub = onSnapshot(query(collection(db, 'ideas'), orderBy('created_at', 'desc')), (snap) => {
+        const ideas = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        ideasMap.clear();
+        ideas.forEach(i => ideasMap.set(i.id, i));
+        renderIdeasList(ideas);
+      }, (e) => {
+        showToast('Ошибка: ' + e.message, 'error');
+      });
     }
 
     window.addIdea = async (btn) => {
@@ -794,9 +889,12 @@
       }
       try {
         await addDoc(collection(db, 'ideas'), { title, description: desc, source_link: link, created_at: serverTimestamp() });
-        await loadIdeas();
+        document.getElementById('new-idea').value = '';
+        document.getElementById('new-idea-desc').value = '';
+        document.getElementById('new-idea-link').value = '';
       } catch (e) {
         showToast('Ошибка: ' + e.message, 'error');
+      } finally {
         if (btn) {
           btn.disabled = false;
           btn.textContent = 'Добавить';
@@ -818,13 +916,11 @@
         description: res.description || null,
         source_link: res.source_link || null
       });
-      loadIdeas();
     };
 
     window.deleteIdea = async (id) => {
       if (!await showConfirm('Удалить идею', 'Идея будет удалена из списка.')) return;
       await deleteDoc(doc(db, 'ideas', id));
-      loadIdeas();
     };
 
     onAuthStateChanged(auth, (user) => {
@@ -834,6 +930,7 @@
         document.getElementById('app').classList.remove('hidden');
         window.showTab('home');
       } else {
+        clearListener();
         document.getElementById('auth').classList.remove('hidden');
         document.getElementById('app').classList.add('hidden');
       }
