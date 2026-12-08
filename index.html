@@ -439,11 +439,13 @@
 
       cachedTasksForReminders.forEach((t) => {
         if (t.is_completed || !t.due_date) return;
-        const target = new Date(`${t.due_date}T09:00:00`).getTime();
+        const timeStr = t.due_time || '09:00';
+        const target = new Date(`${t.due_date}T${timeStr}:00`).getTime();
         if (isNaN(target)) return;
-        const key = `task_${t.id}_${t.due_date}_${leadMin}`;
+        const key = `task_${t.id}_${t.due_date}_${timeStr}_${leadMin}`;
         if (!notified.has(key) && now >= target - leadMs && now <= target + 3600000) {
-          sendAppNotification(`Дело: ${t.title}`, `Срок: ${formatDisplayDate(t.due_date)} (${t.assigned_to || 'Общее'})`, key);
+          const when = t.due_time ? `${formatDisplayDate(t.due_date)} в ${t.due_time}` : formatDisplayDate(t.due_date);
+          sendAppNotification(`Дело: ${t.title}`, `Срок: ${when} (${t.assigned_to || 'Общее'})`, key);
           notified.add(key);
           changed = true;
         }
@@ -507,6 +509,8 @@
           modal.querySelectorAll('[data-lead]').forEach((b) => b.classList.toggle('is-selected', Number(b.dataset.lead) === lead));
           const evBtn = document.getElementById('events-notif-btn');
           if (evBtn) evBtn.textContent = `Напоминание: ${formatLeadLabel(lead)}`;
+          const taskBtn = document.getElementById('tasks-notif-btn');
+          if (taskBtn) taskBtn.textContent = `Напоминание: ${formatLeadLabel(lead)}`;
           showToast(`Напоминание: ${formatLeadLabel(lead)}`, 'info');
           checkReminders();
         };
@@ -800,12 +804,12 @@
                   <div class="row-title">${escapeHtml(t.title)}</div>
                   <div class="row-meta">
                     <span>${escapeHtml(t.assigned_to || 'Общее')}</span>
-                    ${t.due_date ? `<span class="meta-mono">${escapeHtml(t.due_date)}</span>` : ''}
+                    ${t.due_date ? `<span class="meta-mono">${escapeHtml(formatDisplayDate(t.due_date))}${t.due_time ? ' · ' + escapeHtml(t.due_time) : ''}</span>` : ''}
                     ${isOverdue(t.due_date) ? `<span class="badge-overdue">Просрочено</span>` : ''}
                   </div>
                 </div>
               </div>
-            `).join('') : '<p class="empty-note">Пока нет активных дел. Добавьте в разделе «Уборка»</p>'}
+            `).join('') : '<p class="empty-note">Пока нет активных дел. Добавьте в разделе «Дела»</p>'}
           </div>
         `;
       }, (e) => {
@@ -836,10 +840,10 @@
               <div class="row-meta">
                 <span>${escapeHtml(t.assigned_to || 'Общее')}</span>
                 ${t.completed_by ? `<span>сделал(а) ${escapeHtml(t.completed_by)}</span>` : ''}
-                ${t.due_date ? `<span class="meta-mono">до ${escapeHtml(formatDisplayDate(t.due_date))}</span>` : ''}
+                ${t.due_date ? `<span class="meta-mono">до ${escapeHtml(formatDisplayDate(t.due_date))}${t.due_time ? ' · ' + escapeHtml(t.due_time) : ''}</span>` : ''}
                 ${!t.is_completed && isOverdue(t.due_date) ? `<span class="badge-overdue">Просрочено</span>` : ''}
               </div>
-              ${t.due_date && !t.is_completed ? `<a class="ext-link" href="${escapeHtml(buildGoogleCalendarUrl({ title: t.title, date: t.due_date, details: t.description || '' }))}" target="_blank" rel="noopener">${ICON_CALENDAR} В Google Календарь</a>` : ''}
+              ${t.due_date && !t.is_completed ? `<a class="ext-link" href="${escapeHtml(buildGoogleCalendarUrl({ title: t.title, date: t.due_date, time: t.due_time || '', details: t.description || '' }))}" target="_blank" rel="noopener">${ICON_CALENDAR} В Google Календарь</a>` : ''}
               ${!t.is_completed ? `
                 <select id="complete-who-${escapeHtml(t.id)}" class="select-inline">
                   <option value="" ${defaultWho === '' ? 'selected' : ''}>Кто выполнил</option>
@@ -857,20 +861,26 @@
     }
 
     function loadTasks() {
+      const leadLabel = formatLeadLabel(getNotifLeadMinutes());
       document.getElementById('content').innerHTML = `
         <div class="card">
-          <div class="card-head"><h3>Новое дело</h3></div>
+          <div class="card-head">
+            <h3>Новое дело</h3>
+            <button type="button" id="tasks-notif-btn" class="btn-compact btn-secondary-inline" onclick="openNotifSettings()">Напоминание: ${escapeHtml(leadLabel)}</button>
+          </div>
           <input id="new-task" placeholder="Название дела">
           <textarea id="new-task-desc" placeholder="Описание (необязательно)" rows="2"></textarea>
           <div class="field-row">
             <input type="hidden" id="new-task-due" value="">
             <button type="button" id="new-task-due-btn" class="picker-trigger is-empty" onclick="pickFieldDate('new-task-due', 'new-task-due-btn')">Выбрать дату</button>
-            <select id="new-task-assign">
-              <option value="Общее">Общее</option>
-              <option value="Анна">Анна</option>
-              <option value="Илья">Илья</option>
-            </select>
+            <input type="hidden" id="new-task-time" value="">
+            <button type="button" id="new-task-time-btn" class="picker-trigger is-empty" onclick="pickFieldTime('new-task-time', 'new-task-time-btn')">Выбрать время</button>
           </div>
+          <select id="new-task-assign">
+            <option value="Общее">Общее</option>
+            <option value="Анна">Анна</option>
+            <option value="Илья">Илья</option>
+          </select>
           <button class="btn" onclick="addTask(this)">Добавить</button>
         </div>
         <div class="card" id="tasks-list-card">
@@ -894,6 +904,7 @@
       const title = document.getElementById('new-task').value.trim();
       const desc = document.getElementById('new-task-desc').value.trim() || null;
       const due = document.getElementById('new-task-due').value || null;
+      const dueTime = document.getElementById('new-task-time').value || null;
       const assign = document.getElementById('new-task-assign').value;
       if (!title) return showToast('Введите название', 'error');
       if (btn) {
@@ -902,14 +913,17 @@
       }
       try {
         await addDoc(collection(db, 'tasks'), {
-          title, description: desc, due_date: due, assigned_to: assign, is_completed: false,
+          title, description: desc, due_date: due, due_time: dueTime, assigned_to: assign, is_completed: false,
           created_at: serverTimestamp()
         });
         document.getElementById('new-task').value = '';
         document.getElementById('new-task-desc').value = '';
         document.getElementById('new-task-due').value = '';
+        document.getElementById('new-task-time').value = '';
         const dueBtn = document.getElementById('new-task-due-btn');
         if (dueBtn) { dueBtn.textContent = 'Выбрать дату'; dueBtn.classList.add('is-empty'); }
+        const timeBtn = document.getElementById('new-task-time-btn');
+        if (timeBtn) { timeBtn.textContent = 'Выбрать время'; timeBtn.classList.add('is-empty'); }
       } catch (e) {
         showToast('Ошибка: ' + e.message, 'error');
       } finally {
@@ -926,7 +940,8 @@
       const res = await showEditModal('Редактировать дело', [
         { name: 'title', label: 'Название', type: 'text', value: t.title || '', required: true },
         { name: 'description', label: 'Описание', type: 'textarea', value: t.description || '' },
-        { name: 'due_date', label: 'Дедлайн', type: 'date', value: t.due_date || '' },
+        { name: 'due_date', label: 'Дедлайн (дата)', type: 'date', value: t.due_date || '' },
+        { name: 'due_time', label: 'Время напоминания', type: 'time', value: t.due_time || '' },
         { name: 'assigned_to', label: 'Кому назначить', type: 'select', value: t.assigned_to || 'Общее', options: ['Общее', 'Анна', 'Илья'] }
       ]);
       if (!res) return;
@@ -934,6 +949,7 @@
         title: res.title,
         description: res.description || null,
         due_date: res.due_date || null,
+        due_time: res.due_time || null,
         assigned_to: res.assigned_to || 'Общее'
       });
     };
@@ -1592,6 +1608,10 @@
         startReminderLoop();
         onSnapshot(collection(db, 'events'), (snap) => {
           cachedEventsForReminders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+          checkReminders();
+        });
+        onSnapshot(collection(db, 'tasks'), (snap) => {
+          cachedTasksForReminders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
           checkReminders();
         });
       } else {
@@ -2573,7 +2593,7 @@
         </button>
         <button class="nav-btn" data-tab="tasks" onclick="showTab('tasks')">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>
-          <span>Уборка</span>
+          <span>Дела</span>
         </button>
         <button class="nav-btn" data-tab="shopping" onclick="showTab('shopping')">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
