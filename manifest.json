@@ -4,8 +4,8 @@
   "description": "Общее приложение для двоих",
   "start_url": "/Byt/",
   "display": "standalone",
-  "background_color": "#0f0a1f",
-  "theme_color": "#7c3aed",
+  "background_color": "#161513",
+  "theme_color": "#161513",
   "orientation": "portrait",
   "icons": [
     {

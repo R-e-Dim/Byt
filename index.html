@@ -5,7 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>Бытовуха</title>
   <link rel="manifest" href="manifest.json">
-  <meta name="theme-color" content="#7c3aed">
+  <meta name="theme-color" id="meta-theme-color" content="#161513">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
     import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -30,9 +33,21 @@
     const SHARED_EMAIL = "asedelnikova853@gmail.com";
     const SHARED_PASSWORD = "1234567";
 
+    const ICON_DELETE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`;
+    const ICON_LINK = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>`;
+
+    function applySavedTheme() {
+      const saved = localStorage.getItem('byt-theme');
+      const isLight = saved === 'light';
+      document.body.classList.toggle('light', isLight);
+      const meta = document.getElementById('meta-theme-color');
+      if (meta) meta.setAttribute('content', isLight ? '#f7f4ee' : '#161513');
+    }
+    applySavedTheme();
+
     window.quickLogin = async () => {
       const msg = document.getElementById('auth-msg');
-      msg.textContent = 'Входим...';
+      msg.textContent = 'Вход...';
       try {
         const userCredential = await signInWithEmailAndPassword(auth, SHARED_EMAIL, SHARED_PASSWORD);
         currentUser = userCredential.user;
@@ -50,17 +65,23 @@
       document.getElementById('app').classList.add('hidden');
     };
 
-    window.toggleTheme = () => document.body.classList.toggle('light');
+    window.toggleTheme = () => {
+      const isLight = document.body.classList.toggle('light');
+      localStorage.setItem('byt-theme', isLight ? 'light' : 'dark');
+      const meta = document.getElementById('meta-theme-color');
+      if (meta) meta.setAttribute('content', isLight ? '#f7f4ee' : '#161513');
+    };
 
     window.showTab = (tab) => {
-      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-      if (event && event.target) event.target.closest('.nav-btn').classList.add('active');
+      document.querySelectorAll('.nav-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.tab === tab);
+      });
       loadTab(tab);
     };
 
     async function loadTab(tab) {
       const content = document.getElementById('content');
-      content.innerHTML = '<p style="padding:20px;text-align:center;">Загрузка...</p>';
+      content.innerHTML = '<div class="state-msg">Загрузка...</div>';
       try {
         if (tab === 'home') await loadHome();
         else if (tab === 'tasks') await loadTasks();
@@ -68,13 +89,23 @@
         else if (tab === 'places') await loadPlaces();
         else if (tab === 'ideas') await loadIdeas();
       } catch (e) {
-        content.innerHTML = '<p style="color:var(--red);padding:20px;">Ошибка: ' + e.message + '</p>';
+        content.innerHTML = '<div class="state-msg state-error">Ошибка: ' + escapeHtml(e.message) + '</div>';
       }
     }
 
     function isOverdue(date) {
       if (!date) return false;
       return new Date(date) < new Date();
+    }
+
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
     }
 
     async function loadHome() {
@@ -90,26 +121,62 @@
           if (stats[who] !== undefined) stats[who]++;
         });
 
+        const totalDone = stats['Анна'] + stats['Илья'] + stats['Общее'];
+        const pctAnna = totalDone ? Math.round((stats['Анна'] / totalDone) * 100) : 0;
+        const pctIlya = totalDone ? Math.round((stats['Илья'] / totalDone) * 100) : 0;
+        const pctShared = totalDone ? Math.max(0, 100 - pctAnna - pctIlya) : 0;
+
         document.getElementById('content').innerHTML = `
-          <div class="greeting">Привет! 👋<br><span style="font-size:14px;opacity:0.8">Общий список дел</span></div>
-          <div class="stats-card">
-            <div style="font-weight:600;margin-bottom:12px;">🧹 Кто сколько сделал</div>
-            <div class="stat-row"><span>Анна</span><strong>${stats['Анна']}</strong></div>
-            <div class="stat-row"><span>Илья</span><strong>${stats['Илья']}</strong></div>
-            <div class="stat-row"><span>Общее</span><strong>${stats['Общее']}</strong></div>
+          <div class="page-head">
+            <h2 class="page-title">Сводка</h2>
+            <p class="page-sub">Общий список дел</p>
           </div>
           <div class="card">
-            <h3>Активные дела</h3>
-            ${pending.length ? pending.slice(0,5).map(t => `
-              <div class="task-row ${isOverdue(t.due_date) ? 'overdue' : ''}">
-                <div>${t.title}</div>
-                <div style="font-size:12px;opacity:0.7">${t.assigned_to || 'Общее'}</div>
+            <div class="card-head">
+              <h3>Выполнено</h3>
+              <span class="meta-mono">${totalDone} всего</span>
+            </div>
+            <div class="stat-grid">
+              <div class="stat-cell">
+                <span class="stat-label">Анна</span>
+                <strong class="stat-value stat-accent">${stats['Анна']}</strong>
               </div>
-            `).join('') : '<p style="opacity:0.6;padding:10px 0;">Пока нет дел. Добавь в разделе «Уборка».</p>'}
+              <div class="stat-cell">
+                <span class="stat-label">Илья</span>
+                <strong class="stat-value">${stats['Илья']}</strong>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label">Общее</span>
+                <strong class="stat-value">${stats['Общее']}</strong>
+              </div>
+            </div>
+            <div class="share-bar" aria-hidden="true">
+              <span class="share-seg share-anna" style="width:${pctAnna}%"></span>
+              <span class="share-seg share-ilya" style="width:${pctIlya}%"></span>
+              <span class="share-seg share-common" style="width:${pctShared}%"></span>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3>Активные дела</h3>
+              <span class="meta-mono">${pending.length}</span>
+            </div>
+            ${pending.length ? pending.slice(0, 5).map(t => `
+              <div class="task-row ${isOverdue(t.due_date) ? 'overdue' : ''}">
+                <div class="row-main">
+                  <div class="row-title">${escapeHtml(t.title)}</div>
+                  <div class="row-meta">
+                    <span>${escapeHtml(t.assigned_to || 'Общее')}</span>
+                    ${t.due_date ? `<span class="meta-mono">${escapeHtml(t.due_date)}</span>` : ''}
+                    ${isOverdue(t.due_date) ? `<span class="badge-overdue">Просрочено</span>` : ''}
+                  </div>
+                </div>
+              </div>
+            `).join('') : '<p class="empty-note">Пока нет активных дел. Добавьте в разделе «Уборка»</p>'}
           </div>
         `;
       } catch (e) {
-        document.getElementById('content').innerHTML = '<p style="color:var(--red)">Ошибка загрузки: ' + e.message + '</p>';
+        document.getElementById('content').innerHTML = '<div class="state-msg state-error">Ошибка загрузки: ' + escapeHtml(e.message) + '</div>';
       }
     }
 
@@ -118,53 +185,61 @@
       const tasks = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       document.getElementById('content').innerHTML = `
         <div class="card">
-          <h3>Добавить дело</h3>
+          <div class="card-head"><h3>Новое дело</h3></div>
           <input id="new-task" placeholder="Название дела">
-          <textarea id="new-task-desc" placeholder="Описание (необязательно)" style="min-height:60px;"></textarea>
-          <input id="new-task-due" type="date">
-          <select id="new-task-assign">
-            <option value="Общее">Общее</option>
-            <option value="Анна">Анна</option>
-            <option value="Илья">Илья</option>
-          </select>
-          <button class="btn" onclick="addTask()">Добавить</button>
+          <textarea id="new-task-desc" placeholder="Описание (необязательно)" rows="2"></textarea>
+          <div class="field-row">
+            <input id="new-task-due" type="date">
+            <select id="new-task-assign">
+              <option value="Общее">Общее</option>
+              <option value="Анна">Анна</option>
+              <option value="Илья">Илья</option>
+            </select>
+          </div>
+          <button class="btn" onclick="addTask(this)">Добавить</button>
         </div>
         <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <div class="card-head">
             <h3>Дела</h3>
-            <button onclick="clearCompleted()" style="background:var(--red);color:white;border:none;padding:6px 10px;border-radius:8px;font-size:12px;">Удалить выполненные</button>
+            <button class="btn-compact btn-danger-ghost" onclick="clearCompleted()">Удалить выполненные</button>
           </div>
           ${tasks.length ? tasks.map(t => `
             <div class="task-row ${!t.is_completed && isOverdue(t.due_date) ? 'overdue' : ''}">
-              <input type="checkbox" ${t.is_completed ? 'checked' : ''} onchange="toggleTask('${t.id}', this.checked)" style="margin-right:12px;width:22px;height:22px;">
-              <div style="flex:1">
-                <div style="${t.is_completed ? 'text-decoration:line-through;opacity:0.6' : ''}" onclick="editTask('${t.id}', '${escapeHtml(t.title)}', '${escapeHtml(t.description || '')}', '${t.due_date || ''}', '${t.assigned_to || 'Общее'}')">${t.title}</div>
-                ${t.description ? '<div style="font-size:13px;opacity:0.8;margin-top:2px;">'+escapeHtml(t.description)+'</div>' : ''}
-                <div style="font-size:12px;opacity:0.7">${t.assigned_to || 'Общее'} ${t.completed_by ? '• сделал(а) ' + t.completed_by : ''} ${t.due_date ? '• до ' + t.due_date : ''}</div>
+              <input class="check" type="checkbox" ${t.is_completed ? 'checked' : ''} onchange="toggleTask('${t.id}', this.checked)">
+              <div class="row-main">
+                <div class="row-title ${t.is_completed ? 'is-done' : ''}" onclick="editTask('${t.id}', '${escapeHtml(t.title)}', '${escapeHtml(t.description || '')}', '${escapeHtml(t.due_date || '')}', '${escapeHtml(t.assigned_to || 'Общее')}')">${escapeHtml(t.title)}</div>
+                ${t.description ? `<div class="row-desc">${escapeHtml(t.description)}</div>` : ''}
+                <div class="row-meta">
+                  <span>${escapeHtml(t.assigned_to || 'Общее')}</span>
+                  ${t.completed_by ? `<span>сделал(а) ${escapeHtml(t.completed_by)}</span>` : ''}
+                  ${t.due_date ? `<span class="meta-mono">до ${escapeHtml(t.due_date)}</span>` : ''}
+                  ${!t.is_completed && isOverdue(t.due_date) ? `<span class="badge-overdue">Просрочено</span>` : ''}
+                </div>
                 ${!t.is_completed ? `
-                  <select id="complete-who-${t.id}" style="margin-top:6px;width:auto;padding:6px 10px;">
-                    <option value="">Кто выполнил?</option>
+                  <select id="complete-who-${t.id}" class="select-inline">
+                    <option value="">Кто выполнил</option>
                     <option value="Анна">Анна</option>
                     <option value="Илья">Илья</option>
                   </select>
                 ` : ''}
               </div>
-              <button onclick="deleteTask('${t.id}')" style="background:none;border:none;color:var(--red);font-size:18px;margin-left:8px;">✕</button>
+              <button class="icon-btn-del" onclick="deleteTask('${t.id}')" aria-label="Удалить">${ICON_DELETE}</button>
             </div>
-          `).join('') : '<p>Нет дел</p>'}
+          `).join('') : '<p class="empty-note">Нет дел</p>'}
         </div>
       `;
     }
 
-    window.addTask = async () => {
-      const title = document.getElementById('new-task').value;
-      const desc = document.getElementById('new-task-desc').value || null;
+    window.addTask = async (btn) => {
+      const title = document.getElementById('new-task').value.trim();
+      const desc = document.getElementById('new-task-desc').value.trim() || null;
       const due = document.getElementById('new-task-due').value || null;
       const assign = document.getElementById('new-task-assign').value;
-      if (!title) return alert('Введи название');
-      const btn = event.target;
-      btn.disabled = true;
-      btn.textContent = 'Добавляем...';
+      if (!title) return alert('Введите название');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Добавляем...';
+      }
       try {
         await addDoc(collection(db, 'tasks'), {
           title, description: desc, due_date: due, assigned_to: assign, is_completed: false,
@@ -174,11 +249,13 @@
         document.getElementById('new-task-desc').value = '';
         document.getElementById('new-task-due').value = '';
         loadTasks();
-      } catch (e) { 
-        alert('Ошибка: ' + e.message); 
+      } catch (e) {
+        alert('Ошибка: ' + e.message);
       } finally {
-        btn.disabled = false;
-        btn.textContent = 'Добавить';
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Добавить';
+        }
       }
     };
 
@@ -197,20 +274,17 @@
       loadTasks();
     };
 
-    function escapeHtml(str) {
-      if (!str) return '';
-      return str.replace(/&/g, '&').replace(/</g, '<').replace(/>/g, '>').replace(/"/g, '"').replace(/'/g, '&#039;');
-    }
-
     window.toggleTask = async (id, completed) => {
       if (!completed) {
         await updateDoc(doc(db, 'tasks', id), { is_completed: false, completed_by: null });
         loadTasks();
         return;
       }
-      // Показываем выбор кто выполнил
       const who = document.getElementById('complete-who-' + id)?.value;
-      if (!who) return alert('Выбери, кто выполнил');
+      if (!who) {
+        loadTasks();
+        return alert('Выберите, кто выполнил');
+      }
       await updateDoc(doc(db, 'tasks', id), { is_completed: true, completed_by: who });
       loadTasks();
     };
@@ -240,31 +314,33 @@
       const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       document.getElementById('content').innerHTML = `
         <div class="card">
-          <h3>Добавить продукт</h3>
-          <input id="new-item" placeholder="Название">
-          <input id="new-qty" placeholder="Количество">
+          <div class="card-head"><h3>Добавить продукт</h3></div>
+          <div class="field-row">
+            <input id="new-item" placeholder="Название">
+            <input id="new-qty" placeholder="Количество">
+          </div>
           <button class="btn" onclick="addItem()">Добавить</button>
         </div>
         <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <div class="card-head">
             <h3>Список покупок</h3>
-            <button onclick="clearBought()" style="background:var(--red);color:white;border:none;padding:6px 10px;border-radius:8px;font-size:12px;">Удалить купленные</button>
+            <button class="btn-compact btn-danger-ghost" onclick="clearBought()">Удалить купленные</button>
           </div>
           ${items.length ? items.map(i => `
             <div class="item">
-              <input type="checkbox" ${i.is_bought ? 'checked' : ''} onchange="toggleItem('${i.id}', this.checked)" style="margin-right:12px;width:22px;height:22px;">
-              <span style="flex:1;${i.is_bought ? 'text-decoration:line-through;opacity:0.6' : ''}" onclick="editItem('${i.id}', '${i.name}', '${i.quantity || ''}')">${i.name} ${i.quantity ? '('+i.quantity+')' : ''}</span>
-              <button onclick="deleteItem('${i.id}')" style="background:none;border:none;color:var(--red);font-size:18px;">✕</button>
+              <input class="check" type="checkbox" ${i.is_bought ? 'checked' : ''} onchange="toggleItem('${i.id}', this.checked)">
+              <span class="row-title row-main ${i.is_bought ? 'is-done' : ''}" onclick="editItem('${i.id}', '${escapeHtml(i.name)}', '${escapeHtml(i.quantity || '')}')">${escapeHtml(i.name)}${i.quantity ? ` <span class="row-qty">${escapeHtml(i.quantity)}</span>` : ''}</span>
+              <button class="icon-btn-del" onclick="deleteItem('${i.id}')" aria-label="Удалить">${ICON_DELETE}</button>
             </div>
-          `).join('') : '<p>Список пуст</p>'}
+          `).join('') : '<p class="empty-note">Список пуст</p>'}
         </div>
       `;
     }
 
     window.addItem = async () => {
-      const name = document.getElementById('new-item').value;
-      const qty = document.getElementById('new-qty').value || null;
-      if (!name) return alert('Введи название');
+      const name = document.getElementById('new-item').value.trim();
+      const qty = document.getElementById('new-qty').value.trim() || null;
+      if (!name) return alert('Введите название');
       try {
         await addDoc(collection(db, 'shopping'), { name, quantity: qty, is_bought: false, created_at: serverTimestamp() });
         document.getElementById('new-item').value = '';
@@ -308,6 +384,13 @@
 
     let allPlaces = [];
 
+    window.onCityChange = (val) => {
+      const input = document.getElementById('new-place-city');
+      const select = document.getElementById('new-place-city-select');
+      if (input && input.value !== val) input.value = val;
+      if (select && [...select.options].some(o => o.value === val)) select.value = val;
+    };
+
     async function loadPlaces() {
       const snap = await getDocs(query(collection(db, 'places'), orderBy('created_at', 'desc')));
       allPlaces = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -316,44 +399,44 @@
 
       document.getElementById('content').innerHTML = `
         <div class="card">
-          <h3>Добавить место</h3>
+          <div class="card-head"><h3>Добавить место</h3></div>
           <input id="new-place" placeholder="Название">
           <input id="new-place-link" placeholder="Ссылка (необязательно)">
-          <select id="new-place-city-select" onchange="onCityChange(this.value)" style="margin-bottom:6px;">
-            <option value="">Выбери или введи город</option>
+          <select id="new-place-city-select" onchange="onCityChange(this.value)">
+            <option value="">Выберите город</option>
             ${cities.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}
           </select>
-          <input id="new-place-city" placeholder="Город (или выбери выше)" oninput="onCityChange(this.value)">
-          <input id="new-place-address" placeholder="Адрес (начни вводить)" oninput="searchAddress(this.value)" list="address-suggestions">
+          <input id="new-place-city" placeholder="Город (или выберите выше)" oninput="onCityChange(this.value)">
+          <input id="new-place-address" placeholder="Адрес" oninput="searchAddress(this.value)" list="address-suggestions">
           <datalist id="address-suggestions"></datalist>
           <button class="btn" onclick="addPlace()">Добавить</button>
         </div>
         <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <div class="card-head">
             <h3>Места</h3>
-            <button onclick="openMapModal()" style="background:var(--primary);color:white;border:none;padding:6px 10px;border-radius:8px;font-size:12px;">Составить карту</button>
+            <button class="btn-compact btn-secondary-inline" onclick="openMapModal()">Составить карту</button>
           </div>
           ${places.length ? places.map(p => `
-            <div class="item" style="flex-direction:column;align-items:flex-start">
-              <div style="display:flex;justify-content:space-between;width:100%;align-items:center;">
-                <strong onclick="editPlace('${p.id}', '${escapeHtml(p.name)}', '${escapeHtml(p.city || '')}', '${escapeHtml(p.address || '')}', '${escapeHtml(p.link || '')}')">${escapeHtml(p.name)}</strong>
-                <button onclick="deletePlace('${p.id}')" style="background:none;border:none;color:var(--red);font-size:18px;">✕</button>
+            <div class="item item-col">
+              <div class="item-top">
+                <strong class="row-title" onclick="editPlace('${p.id}', '${escapeHtml(p.name)}', '${escapeHtml(p.city || '')}', '${escapeHtml(p.address || '')}', '${escapeHtml(p.link || '')}')">${escapeHtml(p.name)}</strong>
+                <button class="icon-btn-del" onclick="deletePlace('${p.id}')" aria-label="Удалить">${ICON_DELETE}</button>
               </div>
-              ${p.city ? '<span style="font-size:13px;opacity:0.7">'+escapeHtml(p.city)+(p.address ? ', '+escapeHtml(p.address) : '')+'</span>' : ''}
-              ${p.link ? '<a href="'+p.link+'" target="_blank" style="color:var(--primary);font-size:13px">Ссылка</a>' : ''}
+              ${p.city ? `<span class="row-meta">${escapeHtml(p.city)}${p.address ? ', ' + escapeHtml(p.address) : ''}</span>` : ''}
+              ${p.link ? `<a class="ext-link" href="${escapeHtml(p.link)}" target="_blank" rel="noopener">Ссылка ${ICON_LINK}</a>` : ''}
             </div>
-          `).join('') : '<p>Нет мест</p>'}
+          `).join('') : '<p class="empty-note">Нет мест</p>'}
         </div>
 
-        <div id="map-modal" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.7);z-index:200;align-items:center;justify-content:center;">
-          <div style="background:var(--card);padding:20px;border-radius:16px;width:90%;max-width:400px;">
-            <h3 style="margin-bottom:12px;">Составить карту</h3>
-            <select id="map-city" style="margin-bottom:12px;">
-              <option value="">Выбери город</option>
+        <div id="map-modal" class="modal-backdrop">
+          <div class="modal-panel">
+            <h3 class="modal-title">Составить карту</h3>
+            <select id="map-city">
+              <option value="">Выберите город</option>
               ${cities.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('')}
             </select>
             <button class="btn" onclick="buildMap()">Показать на Яндекс.Картах</button>
-            <button class="btn btn-secondary" onclick="closeMapModal()" style="margin-top:8px;">Закрыть</button>
+            <button class="btn btn-secondary" onclick="closeMapModal()">Закрыть</button>
           </div>
         </div>
       `;
@@ -371,7 +454,7 @@
           const data = await res.json();
           const datalist = document.getElementById('address-suggestions');
           if (datalist) {
-            datalist.innerHTML = data.map(item => `<option value="${item.display_name}">`).join('');
+            datalist.innerHTML = data.map(item => `<option value="${escapeHtml(item.display_name)}">`).join('');
           }
         } catch (e) {
           console.log('Address search error', e);
@@ -390,25 +473,24 @@
 
     window.buildMap = async () => {
       const city = document.getElementById('map-city').value;
-      if (!city) return alert('Выбери город');
+      if (!city) return alert('Выберите город');
       const snap = await getDocs(collection(db, 'places'));
       const places = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.city === city);
       if (!places.length) return alert('Нет мест в этом городе');
 
-      // Показываем список мест и открываем карту с первым адресом (или общим поиском)
-      let listHtml = '<h4 style="margin:10px 0;">Места в ' + escapeHtml(city) + ':</h4><ul style="padding-left:20px;margin-bottom:12px;">';
+      let listHtml = '<ul class="modal-list">';
       places.forEach(p => {
         const addr = p.address ? p.address : p.name;
-        listHtml += `<li>${escapeHtml(p.name)} — ${escapeHtml(addr)}</li>`;
+        listHtml += `<li><strong>${escapeHtml(p.name)}</strong> — ${escapeHtml(addr)}</li>`;
       });
       listHtml += '</ul>';
 
       const modal = document.getElementById('map-modal');
-      modal.querySelector('div').innerHTML = `
-        <h3 style="margin-bottom:12px;">Места в ${escapeHtml(city)}</h3>
+      modal.querySelector('.modal-panel').innerHTML = `
+        <h3 class="modal-title">Места: ${escapeHtml(city)}</h3>
         ${listHtml}
-        <button class="btn" onclick="openYandexMap('${city}')">Открыть на Яндекс.Картах</button>
-        <button class="btn btn-secondary" onclick="closeMapModal()" style="margin-top:8px;">Закрыть</button>
+        <button class="btn" onclick="openYandexMap('${escapeHtml(city)}')">Открыть на Яндекс.Картах</button>
+        <button class="btn btn-secondary" onclick="closeMapModal()">Закрыть</button>
       `;
     };
 
@@ -447,11 +529,11 @@
     };
 
     window.addPlace = async () => {
-      const name = document.getElementById('new-place').value;
-      const link = document.getElementById('new-place-link').value || null;
-      const city = document.getElementById('new-place-city').value || null;
-      const address = document.getElementById('new-place-address').value || null;
-      if (!name) return alert('Введи название');
+      const name = document.getElementById('new-place').value.trim();
+      const link = document.getElementById('new-place-link').value.trim() || null;
+      const city = document.getElementById('new-place-city').value.trim() || null;
+      const address = document.getElementById('new-place-address').value.trim() || null;
+      if (!name) return alert('Введите название');
       try {
         await addDoc(collection(db, 'places'), { name, link, city, address, created_at: serverTimestamp() });
         document.getElementById('new-place').value = '';
@@ -467,30 +549,33 @@
       const ideas = snap.docs.map(d => ({ id: d.id, ...d.data() }));
       document.getElementById('content').innerHTML = `
         <div class="card">
-          <h3>Добавить идею</h3>
+          <div class="card-head"><h3>Добавить идею</h3></div>
           <input id="new-idea" placeholder="Название">
-          <textarea id="new-idea-desc" placeholder="Описание"></textarea>
+          <textarea id="new-idea-desc" placeholder="Описание" rows="2"></textarea>
           <input id="new-idea-link" placeholder="Ссылка">
           <button class="btn" onclick="addIdea()">Добавить</button>
         </div>
         <div class="card">
-          <h3>Идеи</h3>
+          <div class="card-head">
+            <h3>Идеи</h3>
+            <span class="meta-mono">${ideas.length}</span>
+          </div>
           ${ideas.length ? ideas.map(i => `
-            <div class="item" style="flex-direction:column;align-items:flex-start">
-              <strong>${i.title}</strong>
-              ${i.description ? '<p style="font-size:14px;margin-top:4px">'+i.description+'</p>' : ''}
-              ${i.source_link ? '<a href="'+i.source_link+'" target="_blank" style="color:var(--primary);font-size:13px">Источник</a>' : ''}
+            <div class="item item-col">
+              <strong class="row-title">${escapeHtml(i.title)}</strong>
+              ${i.description ? `<p class="row-desc">${escapeHtml(i.description)}</p>` : ''}
+              ${i.source_link ? `<a class="ext-link" href="${escapeHtml(i.source_link)}" target="_blank" rel="noopener">Источник ${ICON_LINK}</a>` : ''}
             </div>
-          `).join('') : '<p>Нет идей</p>'}
+          `).join('') : '<p class="empty-note">Нет идей</p>'}
         </div>
       `;
     }
 
     window.addIdea = async () => {
-      const title = document.getElementById('new-idea').value;
-      const desc = document.getElementById('new-idea-desc').value || null;
-      const link = document.getElementById('new-idea-link').value || null;
-      if (!title) return alert('Введи название');
+      const title = document.getElementById('new-idea').value.trim();
+      const desc = document.getElementById('new-idea-desc').value.trim() || null;
+      const link = document.getElementById('new-idea-link').value.trim() || null;
+      if (!title) return alert('Введите название');
       try {
         await addDoc(collection(db, 'ideas'), { title, description: desc, source_link: link, created_at: serverTimestamp() });
         loadIdeas();
@@ -512,54 +597,609 @@
   </script>
   <style>
     :root {
-      --bg: #0f0a1f; --card: #1a1625; --primary: #7c3aed; --text: #f3f4f6;
-      --text-muted: #9ca3af; --red: #ef4444; --border: #2d2a3e;
+      --bg: #161513;
+      --surface: #1c1a18;
+      --surface-raised: #262421;
+      --border: rgba(239, 233, 222, 0.08);
+      --border-strong: rgba(239, 233, 222, 0.14);
+      --text: #efe9de;
+      --text-secondary: #aaa398;
+      --text-muted: #8a847a;
+      --accent: #d97706;
+      --accent-soft: rgba(217, 119, 6, 0.14);
+      --btn-bg: #efe9de;
+      --btn-text: #161513;
+      --positive: #4cc38a;
+      --red: #e5484d;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
     }
-    .light { --bg: #faf5ff; --card: #fff; --text: #1f2937; --text-muted: #6b7280; --border: #e5e7eb; }
+
+    .light {
+      --bg: #f7f4ee;
+      --surface: #fdfbf7;
+      --surface-raised: #efe9df;
+      --border: rgba(31, 27, 22, 0.08);
+      --border-strong: rgba(31, 27, 22, 0.14);
+      --text: #1f1b16;
+      --text-secondary: #5e554a;
+      --text-muted: #7b7266;
+      --accent: #b45309;
+      --accent-soft: rgba(180, 83, 9, 0.1);
+      --btn-bg: #1f1b16;
+      --btn-text: #fdfbf7;
+      --positive: #16a34a;
+      --red: #dc2626;
+    }
+
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; padding-bottom: 80px; }
-    header { background: linear-gradient(135deg, #1a1625, #2d1b4e); padding: 16px 20px; display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; z-index: 100; }
-    header h1 { font-size: 22px; font-weight: 700; }
-    .theme-btn, .logout-btn { background: rgba(255,255,255,0.15); color: white; border: none; padding: 8px 14px; border-radius: 20px; font-size: 13px; }
-    .logout-btn { margin-left: 8px; }
-    .content { padding: 16px; }
-    .greeting { font-size: 22px; font-weight: 700; margin-bottom: 16px; }
-    .stats-card, .card { background: var(--card); border-radius: 20px; padding: 16px; margin-bottom: 14px; border: 1px solid var(--border); }
-    .stat-row { display: flex; justify-content: space-between; padding: 6px 0; }
-    .task-row, .item { display: flex; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--border); }
-    .task-row.overdue { background: rgba(239,68,68,0.15); border-radius: 12px; padding: 12px; margin: 4px 0; }
-    .btn { background: var(--primary); color: white; border: none; padding: 14px; border-radius: 14px; font-size: 16px; width: 100%; margin-top: 10px; }
-    input, select, textarea { width: 100%; padding: 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--bg); color: var(--text); margin-bottom: 10px; font-size: 15px; }
-    .nav { position: fixed; bottom: 0; left: 0; right: 0; background: var(--card); display: flex; justify-content: space-around; padding: 10px 0 16px; border-top: 1px solid var(--border); z-index: 100; }
-    .nav-btn { background: none; border: none; color: var(--text-muted); font-size: 11px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
-    .nav-btn.active { color: var(--primary); }
-    .nav-btn span { font-size: 22px; }
+
+    body {
+      font-family: 'Instrument Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 15px;
+      line-height: 1.45;
+      min-height: 100vh;
+      padding-bottom: 84px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select, textarea {
+      font-family: inherit;
+    }
+
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 100;
+    }
+
+    .header-inner {
+      max-width: 560px;
+      margin: 0 auto;
+      height: 56px;
+      padding: 0 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand svg {
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .brand h1 {
+      font-size: 17px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .icon-btn {
+      height: 32px;
+      padding: 0 10px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface-raised);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 150ms var(--ease), color 150ms var(--ease), transform 150ms var(--ease);
+    }
+
+    .icon-btn:hover { color: var(--text); }
+    .icon-btn:active { transform: scale(0.98); }
+
+    .content {
+      max-width: 560px;
+      margin: 0 auto;
+      padding: 16px;
+    }
+
+    .page-head {
+      margin-bottom: 16px;
+    }
+
+    .page-title {
+      font-size: 28px;
+      font-weight: 500;
+      line-height: 1.15;
+      letter-spacing: -0.02em;
+    }
+
+    .page-sub {
+      font-size: 14px;
+      color: var(--text-secondary);
+      margin-top: 4px;
+    }
+
+    .card {
+      background: var(--surface);
+      border-radius: 16px;
+      padding: 20px;
+      margin-bottom: 16px;
+      border: 1px solid var(--border);
+    }
+
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .card-head h3 {
+      font-size: 15px;
+      font-weight: 500;
+      color: var(--text);
+    }
+
+    .meta-mono {
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 12px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stat-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .stat-cell {
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .stat-label {
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .stat-value {
+      font-size: 28px;
+      font-weight: 500;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+    }
+
+    .stat-accent {
+      color: var(--accent);
+    }
+
+    .share-bar {
+      display: flex;
+      height: 4px;
+      border-radius: 2px;
+      overflow: hidden;
+      background: var(--surface-raised);
+      gap: 2px;
+    }
+
+    .share-seg { display: block; height: 100%; }
+    .share-anna { background: var(--accent); }
+    .share-ilya { background: var(--text-secondary); }
+    .share-common { background: var(--text-muted); opacity: 0.5; }
+
+    .task-row, .item {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .task-row:last-child, .item:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+
+    .item-col {
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .item-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      width: 100%;
+      gap: 12px;
+    }
+
+    .task-row.overdue {
+      border-left: 2px solid var(--red);
+      padding-left: 12px;
+    }
+
+    .check {
+      width: 20px;
+      height: 20px;
+      margin-top: 2px;
+      flex-shrink: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .row-main {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .row-title {
+      font-size: 15px;
+      font-weight: 500;
+      color: var(--text);
+      cursor: pointer;
+      word-break: break-word;
+    }
+
+    .row-title.is-done {
+      text-decoration: line-through;
+      color: var(--text-muted);
+    }
+
+    .row-qty {
+      font-weight: 400;
+      color: var(--text-secondary);
+    }
+
+    .row-desc {
+      font-size: 13px;
+      color: var(--text-secondary);
+      margin-top: 4px;
+    }
+
+    .row-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+
+    .badge-overdue {
+      color: var(--red);
+      font-weight: 500;
+    }
+
+    .ext-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 500;
+      text-decoration: none;
+      margin-top: 4px;
+    }
+
+    .ext-link:hover { text-decoration: underline; }
+
+    .icon-btn-del {
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      cursor: pointer;
+      transition: color 150ms var(--ease), background-color 150ms var(--ease);
+    }
+
+    .icon-btn-del:hover {
+      color: var(--red);
+      background: var(--surface-raised);
+    }
+
+    input:not([type="checkbox"]), select, textarea {
+      width: 100%;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-raised);
+      color: var(--text);
+      margin-bottom: 12px;
+      font-size: 14px;
+      transition: border-color 150ms var(--ease);
+    }
+
+    input:not([type="checkbox"]):focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 64px;
+    }
+
+    .field-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .select-inline {
+      width: auto;
+      margin-top: 8px;
+      margin-bottom: 0;
+      padding: 6px 10px;
+      font-size: 13px;
+    }
+
+    .btn {
+      background: var(--btn-bg);
+      color: var(--btn-text);
+      border: none;
+      height: 44px;
+      padding: 0 16px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 500;
+      width: 100%;
+      cursor: pointer;
+      transition: opacity 150ms var(--ease), transform 150ms var(--ease);
+    }
+
+    .btn:hover { opacity: 0.92; }
+    .btn:active { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .btn-secondary {
+      background: var(--surface-raised);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      margin-top: 8px;
+    }
+
+    .btn-compact {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: background-color 150ms var(--ease), color 150ms var(--ease), transform 150ms var(--ease);
+    }
+
+    .btn-compact:active { transform: scale(0.98); }
+
+    .btn-danger-ghost {
+      background: transparent;
+      color: var(--red);
+      border-color: var(--border);
+    }
+
+    .btn-danger-ghost:hover {
+      background: var(--surface-raised);
+    }
+
+    .btn-secondary-inline {
+      background: var(--surface-raised);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    .empty-note, .state-msg {
+      font-size: 14px;
+      color: var(--text-muted);
+      padding: 16px 0 4px;
+    }
+
+    .state-msg {
+      text-align: center;
+      padding: 32px 16px;
+    }
+
+    .state-error { color: var(--red); }
+
+    .nav {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      z-index: 100;
+    }
+
+    .nav-inner {
+      max-width: 560px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      padding: 8px 8px 12px;
+    }
+
+    .nav-btn {
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 500;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 0;
+      cursor: pointer;
+      transition: color 150ms var(--ease);
+    }
+
+    .nav-btn.active {
+      color: var(--accent);
+    }
+
     .hidden { display: none; }
-    .auth-box { max-width: 400px; margin: 80px auto; padding: 20px; text-align: center; }
+
+    .auth-box {
+      max-width: 360px;
+      margin: 120px auto;
+      padding: 24px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      text-align: center;
+    }
+
+    .auth-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      margin-bottom: 16px;
+    }
+
+    .auth-box h2 {
+      font-size: 24px;
+      font-weight: 500;
+      letter-spacing: -0.02em;
+      margin-bottom: 4px;
+    }
+
+    .auth-sub {
+      font-size: 14px;
+      color: var(--text-secondary);
+      margin-bottom: 24px;
+    }
+
+    .auth-msg {
+      margin-top: 12px;
+      font-size: 13px;
+      color: var(--red);
+    }
+
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.6);
+      z-index: 200;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .modal-panel {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      padding: 20px;
+      border-radius: 16px;
+      width: 100%;
+      max-width: 400px;
+    }
+
+    .modal-title {
+      font-size: 16px;
+      font-weight: 500;
+      margin-bottom: 12px;
+    }
+
+    .modal-list {
+      padding-left: 16px;
+      margin-bottom: 16px;
+      font-size: 14px;
+      color: var(--text-secondary);
+    }
+
+    .modal-list li { margin-bottom: 6px; }
   </style>
 </head>
 <body>
   <div id="auth" class="auth-box">
-    <h2 style="margin-bottom:24px; color:#a78bfa; font-size:28px;">Бытовуха</h2>
+    <div class="auth-mark" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+    </div>
+    <h2>Бытовуха</h2>
+    <p class="auth-sub">Общие дела, покупки, места и идеи</p>
     <button class="btn" onclick="quickLogin()">Войти</button>
-    <p id="auth-msg" style="margin-top:12px; color:var(--red);"></p>
+    <p id="auth-msg" class="auth-msg"></p>
   </div>
 
   <div id="app" class="hidden">
     <header>
-      <h1>🏠 Бытовуха</h1>
-      <div>
-        <button class="theme-btn" onclick="toggleTheme()">Тема</button>
-        <button class="logout-btn" onclick="signOutUser()">Выйти</button>
+      <div class="header-inner">
+        <div class="brand">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <h1>Бытовуха</h1>
+        </div>
+        <div class="header-actions">
+          <button class="icon-btn" onclick="toggleTheme()" aria-label="Сменить тему">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+            <span>Тема</span>
+          </button>
+          <button class="icon-btn" onclick="signOutUser()" aria-label="Выйти">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
+            <span>Выйти</span>
+          </button>
+        </div>
       </div>
     </header>
+
     <div class="content" id="content"></div>
+
     <nav class="nav">
-      <button class="nav-btn active" onclick="showTab('home')"><span>🏠</span>Дом</button>
-      <button class="nav-btn" onclick="showTab('tasks')"><span>🧹</span>Уборка</button>
-      <button class="nav-btn" onclick="showTab('shopping')"><span>🛒</span>Покупки</button>
-      <button class="nav-btn" onclick="showTab('places')"><span>📍</span>Места</button>
-      <button class="nav-btn" onclick="showTab('ideas')"><span>💡</span>Идеи</button>
+      <div class="nav-inner">
+        <button class="nav-btn active" data-tab="home" onclick="showTab('home')">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span>Дом</span>
+        </button>
+        <button class="nav-btn" data-tab="tasks" onclick="showTab('tasks')">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>
+          <span>Уборка</span>
+        </button>
+        <button class="nav-btn" data-tab="shopping" onclick="showTab('shopping')">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+          <span>Покупки</span>
+        </button>
+        <button class="nav-btn" data-tab="places" onclick="showTab('places')">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/></svg>
+          <span>Места</span>
+        </button>
+        <button class="nav-btn" data-tab="ideas" onclick="showTab('ideas')">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>
+          <span>Идеи</span>
+        </button>
+      </div>
     </nav>
   </div>
 </body>
