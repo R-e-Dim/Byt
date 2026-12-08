@@ -51,11 +51,17 @@
 
     const ICON_DELETE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`;
     const ICON_LINK = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>`;
+    const ICON_CALENDAR = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></svg>`;
+    const ICON_FILE = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>`;
 
     const tasksMap = new Map();
     const shoppingMap = new Map();
     const placesMap = new Map();
     const ideasMap = new Map();
+    const eventsMap = new Map();
+    let reminderTimer = null;
+    let cachedTasksForReminders = [];
+    let cachedEventsForReminders = [];
 
     function applySavedTheme() {
       const saved = localStorage.getItem('byt-theme');
@@ -119,6 +125,9 @@
             control = `<textarea name="${escapeHtml(f.name)}" rows="3" placeholder="${escapeHtml(f.placeholder || '')}">${escapeHtml(val)}</textarea>`;
           } else if (f.type === 'select') {
             control = `<select name="${escapeHtml(f.name)}">${(f.options || []).map((o) => `<option value="${escapeHtml(o)}" ${o === val ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('')}</select>`;
+          } else if (f.type === 'date' || f.type === 'time') {
+            const labelText = val ? (f.type === 'date' ? formatDisplayDate(val) : val) : (f.type === 'date' ? 'Выбрать дату' : 'Выбрать время');
+            control = `<input type="hidden" name="${escapeHtml(f.name)}" value="${escapeHtml(val)}"><button type="button" class="picker-trigger ${val ? '' : 'is-empty'}" data-picker-type="${f.type}" data-picker-name="${escapeHtml(f.name)}">${escapeHtml(labelText)}</button>`;
           } else {
             control = `<input type="${escapeHtml(f.type || 'text')}" name="${escapeHtml(f.name)}" value="${escapeHtml(val)}" placeholder="${escapeHtml(f.placeholder || '')}">`;
           }
@@ -149,6 +158,18 @@
         modal.querySelector('[data-action="cancel"]').onclick = () => close(null);
 
         const form = modal.querySelector('#app-edit-form');
+        form.querySelectorAll('.picker-trigger').forEach((btn) => {
+          btn.onclick = async () => {
+            const name = btn.dataset.pickerName;
+            const type = btn.dataset.pickerType;
+            const hidden = form.elements[name];
+            const picked = type === 'date' ? await openDatePicker(hidden.value) : await openTimePicker(hidden.value);
+            if (picked === null) return;
+            hidden.value = picked;
+            btn.textContent = picked ? (type === 'date' ? formatDisplayDate(picked) : picked) : (type === 'date' ? 'Выбрать дату' : 'Выбрать время');
+            btn.classList.toggle('is-empty', !picked);
+          };
+        });
         form.onsubmit = (e) => {
           e.preventDefault();
           const result = {};
@@ -167,6 +188,419 @@
         modal.style.display = 'flex';
         const firstInput = form.querySelector('input, textarea, select');
         if (firstInput) firstInput.focus();
+      });
+    }
+
+    const MONTHS_RU = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+    const WEEKDAYS_RU = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+    function formatDisplayDate(iso) {
+      if (!iso) return '';
+      const parts = iso.split('-');
+      if (parts.length !== 3) return iso;
+      return `${parts[2]}.${parts[1]}.${parts[0]}`;
+    }
+
+    function openDatePicker(initialValue) {
+      return new Promise((resolve) => {
+        const modal = document.getElementById('picker-modal');
+        const today = getLocalToday();
+        let selected = initialValue || '';
+        let viewDate = selected ? new Date(selected + 'T12:00:00') : new Date();
+        if (isNaN(viewDate.getTime())) viewDate = new Date();
+        let viewYear = viewDate.getFullYear();
+        let viewMonth = viewDate.getMonth();
+
+        const close = (val) => {
+          modal.style.display = 'none';
+          modal.innerHTML = '';
+          document.removeEventListener('keydown', onKey);
+          resolve(val);
+        };
+        const onKey = (e) => { if (e.key === 'Escape') close(null); };
+        document.addEventListener('keydown', onKey);
+        modal.onclick = (e) => { if (e.target === modal) close(null); };
+
+        const render = () => {
+          const firstDay = new Date(viewYear, viewMonth, 1);
+          const startOffset = (firstDay.getDay() + 6) % 7;
+          const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+          const cells = [];
+          for (let i = 0; i < startOffset; i++) cells.push('<span></span>');
+          for (let d = 1; d <= daysInMonth; d++) {
+            const iso = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            const cls = ['cal-day'];
+            if (iso === today) cls.push('is-today');
+            if (iso === selected) cls.push('is-selected');
+            cells.push(`<button type="button" class="${cls.join(' ')}" data-date="${iso}">${d}</button>`);
+          }
+
+          modal.innerHTML = `
+            <div class="modal-panel picker-panel">
+              <div class="cal-head">
+                <button type="button" class="icon-btn" data-nav="-1" aria-label="Предыдущий месяц">‹</button>
+                <span class="cal-month">${MONTHS_RU[viewMonth]} ${viewYear}</span>
+                <button type="button" class="icon-btn" data-nav="1" aria-label="Следующий месяц">›</button>
+              </div>
+              <div class="cal-weekdays">${WEEKDAYS_RU.map((w) => `<span>${w}</span>`).join('')}</div>
+              <div class="cal-grid">${cells.join('')}</div>
+              <div class="cal-quick">
+                <button type="button" class="btn-compact btn-secondary-inline" data-quick="today">Сегодня</button>
+                <button type="button" class="btn-compact btn-secondary-inline" data-quick="tomorrow">Завтра</button>
+                <button type="button" class="btn-compact btn-danger-ghost" data-quick="clear">Очистить</button>
+              </div>
+              <button type="button" class="btn btn-secondary" data-action="cancel">Отмена</button>
+            </div>
+          `;
+
+          modal.querySelectorAll('[data-nav]').forEach((b) => {
+            b.onclick = () => {
+              viewMonth += Number(b.dataset.nav);
+              if (viewMonth < 0) { viewMonth = 11; viewYear--; }
+              if (viewMonth > 11) { viewMonth = 0; viewYear++; }
+              render();
+            };
+          });
+          modal.querySelectorAll('[data-date]').forEach((b) => {
+            b.onclick = () => close(b.dataset.date);
+          });
+          modal.querySelector('[data-quick="today"]').onclick = () => close(today);
+          modal.querySelector('[data-quick="tomorrow"]').onclick = () => {
+            const tm = new Date();
+            tm.setDate(tm.getDate() + 1);
+            close(`${tm.getFullYear()}-${String(tm.getMonth() + 1).padStart(2, '0')}-${String(tm.getDate()).padStart(2, '0')}`);
+          };
+          modal.querySelector('[data-quick="clear"]').onclick = () => close('');
+          modal.querySelector('[data-action="cancel"]').onclick = () => close(null);
+        };
+
+        render();
+        modal.style.display = 'flex';
+      });
+    }
+
+    function openTimePicker(initialValue) {
+      return new Promise((resolve) => {
+        const modal = document.getElementById('picker-modal');
+        const parts = (initialValue || '12:00').split(':');
+        let hour = Math.min(23, Math.max(0, parseInt(parts[0], 10) || 12));
+        let minute = Math.min(59, Math.max(0, parseInt(parts[1], 10) || 0));
+
+        const close = (val) => {
+          modal.style.display = 'none';
+          modal.innerHTML = '';
+          document.removeEventListener('keydown', onKey);
+          resolve(val);
+        };
+        const onKey = (e) => { if (e.key === 'Escape') close(null); };
+        document.addEventListener('keydown', onKey);
+        modal.onclick = (e) => { if (e.target === modal) close(null); };
+
+        const render = () => {
+          const hrs = Array.from({ length: 24 }, (_, h) => {
+            const lbl = String(h).padStart(2, '0');
+            return `<button type="button" class="time-cell ${h === hour ? 'is-selected' : ''}" data-hour="${h}">${lbl}</button>`;
+          }).join('');
+          const mins = Array.from({ length: 12 }, (_, idx) => {
+            const m = idx * 5;
+            const lbl = String(m).padStart(2, '0');
+            return `<button type="button" class="time-cell ${m === minute ? 'is-selected' : ''}" data-min="${m}">${lbl}</button>`;
+          }).join('');
+
+          const currentStr = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+          modal.innerHTML = `
+            <div class="modal-panel picker-panel">
+              <div class="time-head">
+                <h3 class="modal-title" style="margin:0;">Время</h3>
+                <span class="time-preview">${currentStr}</span>
+              </div>
+              <div class="time-section-label">Часы</div>
+              <div class="time-grid time-hours">${hrs}</div>
+              <div class="time-section-label">Минуты</div>
+              <div class="time-grid time-mins">${mins}</div>
+              <div class="cal-quick">
+                <button type="button" class="btn-compact btn-danger-ghost" data-action="clear">Очистить</button>
+              </div>
+              <div class="modal-actions">
+                <button type="button" class="btn btn-secondary" data-action="cancel">Отмена</button>
+                <button type="button" class="btn" data-action="ok">Готово</button>
+              </div>
+            </div>
+          `;
+
+          modal.querySelectorAll('[data-hour]').forEach((b) => {
+            b.onclick = () => { hour = Number(b.dataset.hour); render(); };
+          });
+          modal.querySelectorAll('[data-min]').forEach((b) => {
+            b.onclick = () => { minute = Number(b.dataset.min); render(); };
+          });
+          modal.querySelector('[data-action="clear"]').onclick = () => close('');
+          modal.querySelector('[data-action="cancel"]').onclick = () => close(null);
+          modal.querySelector('[data-action="ok"]').onclick = () => close(currentStr);
+        };
+
+        render();
+        modal.style.display = 'flex';
+      });
+    }
+
+    window.pickFieldDate = async (inputId, btnId) => {
+      const input = document.getElementById(inputId);
+      const btn = document.getElementById(btnId);
+      if (!input || !btn) return;
+      const picked = await openDatePicker(input.value);
+      if (picked === null) return;
+      input.value = picked;
+      btn.textContent = picked ? formatDisplayDate(picked) : 'Выбрать дату';
+      btn.classList.toggle('is-empty', !picked);
+    };
+
+    window.pickFieldTime = async (inputId, btnId) => {
+      const input = document.getElementById(inputId);
+      const btn = document.getElementById(btnId);
+      if (!input || !btn) return;
+      const picked = await openTimePicker(input.value);
+      if (picked === null) return;
+      input.value = picked;
+      btn.textContent = picked || 'Выбрать время';
+      btn.classList.toggle('is-empty', !picked);
+    };
+
+    function getNotifLeadMinutes() {
+      const raw = localStorage.getItem('byt-notif-lead-min');
+      const num = raw === null ? 30 : parseInt(raw, 10);
+      return Number.isFinite(num) && num >= 0 ? num : 30;
+    }
+
+    function formatLeadLabel(min) {
+      if (min === 0) return 'В момент начала';
+      if (min < 60) return `За ${min} мин`;
+      if (min === 60) return 'За 1 час';
+      if (min === 120) return 'За 2 часа';
+      if (min === 1440) return 'За 1 день';
+      return `За ${min} мин`;
+    }
+
+    async function sendAppNotification(title, body, tag) {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      try {
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.ready;
+          if (reg && reg.showNotification) {
+            await reg.showNotification(title, {
+              body,
+              icon: 'icon-192.png',
+              badge: 'icon-192.png',
+              tag: tag || 'byt-reminder'
+            });
+            return;
+          }
+        }
+        new Notification(title, { body, icon: 'icon-192.png', tag: tag || 'byt-reminder' });
+      } catch (e) {
+        console.log('Notification error', e);
+      }
+    }
+
+    function getNotifiedSet() {
+      try {
+        return new Set(JSON.parse(localStorage.getItem('byt-notified-keys') || '[]'));
+      } catch {
+        return new Set();
+      }
+    }
+
+    function saveNotifiedSet(set) {
+      const arr = [...set].slice(-200);
+      localStorage.setItem('byt-notified-keys', JSON.stringify(arr));
+    }
+
+    function checkReminders() {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      const leadMin = getNotifLeadMinutes();
+      const leadMs = leadMin * 60 * 1000;
+      const now = Date.now();
+      const notified = getNotifiedSet();
+      let changed = false;
+
+      cachedEventsForReminders.forEach((ev) => {
+        if (!ev.date) return;
+        const timeStr = ev.time || '09:00';
+        const target = new Date(`${ev.date}T${timeStr}:00`).getTime();
+        if (isNaN(target)) return;
+        const key = `ev_${ev.id}_${ev.date}_${timeStr}_${leadMin}`;
+        if (!notified.has(key) && now >= target - leadMs && now <= target + 3600000) {
+          const when = ev.time ? `${formatDisplayDate(ev.date)} в ${ev.time}` : formatDisplayDate(ev.date);
+          sendAppNotification(`Мероприятие: ${ev.title}`, `${when}${ev.location ? ' · ' + ev.location : ''}`, key);
+          notified.add(key);
+          changed = true;
+        }
+      });
+
+      cachedTasksForReminders.forEach((t) => {
+        if (t.is_completed || !t.due_date) return;
+        const target = new Date(`${t.due_date}T09:00:00`).getTime();
+        if (isNaN(target)) return;
+        const key = `task_${t.id}_${t.due_date}_${leadMin}`;
+        if (!notified.has(key) && now >= target - leadMs && now <= target + 3600000) {
+          sendAppNotification(`Дело: ${t.title}`, `Срок: ${formatDisplayDate(t.due_date)} (${t.assigned_to || 'Общее'})`, key);
+          notified.add(key);
+          changed = true;
+        }
+      });
+
+      if (changed) saveNotifiedSet(notified);
+    }
+
+    function startReminderLoop() {
+      if (reminderTimer) clearInterval(reminderTimer);
+      checkReminders();
+      reminderTimer = setInterval(checkReminders, 30000);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') checkReminders();
+    });
+
+    window.openNotifSettings = () => {
+      const modal = document.getElementById('app-modal');
+      const supported = 'Notification' in window;
+      const perm = supported ? Notification.permission : 'unsupported';
+      const permText = perm === 'granted' ? 'Включены' : perm === 'denied' ? 'Заблокированы в браузере' : perm === 'default' ? 'Не включены' : 'Не поддерживаются';
+      const lead = String(getNotifLeadMinutes());
+
+      modal.innerHTML = `
+        <div class="modal-panel">
+          <h3 class="modal-title">Уведомления</h3>
+          <p class="modal-text">Статус: <strong>${permText}</strong>. Напоминания срабатывают при открытом или фоновом PWA; для системных пушей в фоне можно добавить событие в Google Календарь.</p>
+          <label class="field-label">За сколько напоминать
+            <select id="notif-lead-select">
+              <option value="0" ${lead === '0' ? 'selected' : ''}>В момент начала</option>
+              <option value="15" ${lead === '15' ? 'selected' : ''}>За 15 минут</option>
+              <option value="30" ${lead === '30' ? 'selected' : ''}>За 30 минут</option>
+              <option value="60" ${lead === '60' ? 'selected' : ''}>За 1 час</option>
+              <option value="120" ${lead === '120' ? 'selected' : ''}>За 2 часа</option>
+              <option value="1440" ${lead === '1440' ? 'selected' : ''}>За 1 день</option>
+            </select>
+          </label>
+          ${supported && perm !== 'granted' ? `<button type="button" class="btn" id="notif-req-btn" style="margin-bottom:8px;">Включить уведомления</button>` : ''}
+          ${supported && perm === 'granted' ? `<button type="button" class="btn btn-secondary" id="notif-test-btn" style="margin-bottom:8px;">Проверить уведомление</button>` : ''}
+          <button type="button" class="btn btn-secondary" id="notif-close-btn">Закрыть</button>
+        </div>
+      `;
+
+      const close = () => {
+        modal.style.display = 'none';
+        modal.innerHTML = '';
+        document.removeEventListener('keydown', onKey);
+      };
+      const onKey = (e) => { if (e.key === 'Escape') close(); };
+      document.addEventListener('keydown', onKey);
+      modal.onclick = (e) => { if (e.target === modal) close(); };
+
+      modal.querySelector('#notif-lead-select').onchange = (e) => {
+        localStorage.setItem('byt-notif-lead-min', e.target.value);
+        showToast(`Напоминание: ${formatLeadLabel(Number(e.target.value))}`, 'info');
+        checkReminders();
+      };
+
+      const reqBtn = modal.querySelector('#notif-req-btn');
+      if (reqBtn) {
+        reqBtn.onclick = async () => {
+          const res = await Notification.requestPermission();
+          if (res === 'granted') {
+            showToast('Уведомления включены', 'info');
+            checkReminders();
+          } else {
+            showToast('Разрешение не выдано', 'error');
+          }
+          window.openNotifSettings();
+        };
+      }
+
+      const testBtn = modal.querySelector('#notif-test-btn');
+      if (testBtn) {
+        testBtn.onclick = () => {
+          sendAppNotification('Бытовуха', `Напоминания настроены (${formatLeadLabel(getNotifLeadMinutes())})`, 'byt-test');
+        };
+      }
+
+      modal.querySelector('#notif-close-btn').onclick = close;
+      modal.style.display = 'flex';
+    };
+
+    function buildGoogleCalendarUrl({ title, date, time, location, details }) {
+      const params = new URLSearchParams();
+      params.set('action', 'TEMPLATE');
+      params.set('text', title || 'Событие');
+      if (date) {
+        const ymd = date.replace(/-/g, '');
+        if (time) {
+          const [hh, mm] = time.split(':').map((n) => parseInt(n, 10) || 0);
+          const startStr = `${ymd}T${String(hh).padStart(2, '0')}${String(mm).padStart(2, '0')}00`;
+          const endDate = new Date(`${date}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00`);
+          endDate.setHours(endDate.getHours() + 1);
+          const ey = endDate.getFullYear();
+          const em = String(endDate.getMonth() + 1).padStart(2, '0');
+          const ed = String(endDate.getDate()).padStart(2, '0');
+          const eh = String(endDate.getHours()).padStart(2, '0');
+          const emm = String(endDate.getMinutes()).padStart(2, '0');
+          params.set('dates', `${startStr}/${ey}${em}${ed}T${eh}${emm}00`);
+        } else {
+          const next = new Date(date + 'T12:00:00');
+          next.setDate(next.getDate() + 1);
+          const nextYmd = `${next.getFullYear()}${String(next.getMonth() + 1).padStart(2, '0')}${String(next.getDate()).padStart(2, '0')}`;
+          params.set('dates', `${ymd}/${nextYmd}`);
+        }
+      }
+      if (location) params.set('location', location);
+      if (details) params.set('details', details);
+      return `https://calendar.google.com/calendar/render?${params.toString()}`;
+    }
+
+    function readAttachmentFile(file) {
+      return new Promise((resolve, reject) => {
+        if (!file) return resolve(null);
+        if (file.type && file.type.startsWith('image/')) {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const img = new Image();
+            img.onload = () => {
+              const maxSide = 960;
+              let w = img.width;
+              let h = img.height;
+              if (w > maxSide || h > maxSide) {
+                const ratio = Math.min(maxSide / w, maxSide / h);
+                w = Math.round(w * ratio);
+                h = Math.round(h * ratio);
+              }
+              const canvas = document.createElement('canvas');
+              canvas.width = w;
+              canvas.height = h;
+              const ctx = canvas.getContext('2d');
+              ctx.drawImage(img, 0, 0, w, h);
+              const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+              if (dataUrl.length > 750000) {
+                reject(new Error('Изображение слишком большое даже после сжатия'));
+                return;
+              }
+              resolve({ name: file.name, type: 'image/jpeg', dataUrl });
+            };
+            img.onerror = () => reject(new Error('Не удалось прочитать изображение'));
+            img.src = reader.result;
+          };
+          reader.onerror = () => reject(new Error('Ошибка чтения файла'));
+          reader.readAsDataURL(file);
+        } else {
+          if (file.size > 500 * 1024) {
+            reject(new Error('Файл должен быть не больше 500 КБ'));
+            return;
+          }
+          const reader = new FileReader();
+          reader.onload = () => resolve({ name: file.name, type: file.type || 'application/octet-stream', dataUrl: reader.result });
+          reader.onerror = () => reject(new Error('Ошибка чтения файла'));
+          reader.readAsDataURL(file);
+        }
       });
     }
 
@@ -256,6 +690,7 @@
         else if (tab === 'tasks') loadTasks();
         else if (tab === 'shopping') loadShopping();
         else if (tab === 'places') loadPlaces();
+        else if (tab === 'events') loadEvents();
         else if (tab === 'ideas') loadIdeas();
       } catch (e) {
         content.innerHTML = '<div class="state-msg state-error">Ошибка: ' + escapeHtml(e.message) + '</div>';
@@ -393,9 +828,10 @@
               <div class="row-meta">
                 <span>${escapeHtml(t.assigned_to || 'Общее')}</span>
                 ${t.completed_by ? `<span>сделал(а) ${escapeHtml(t.completed_by)}</span>` : ''}
-                ${t.due_date ? `<span class="meta-mono">до ${escapeHtml(t.due_date)}</span>` : ''}
+                ${t.due_date ? `<span class="meta-mono">до ${escapeHtml(formatDisplayDate(t.due_date))}</span>` : ''}
                 ${!t.is_completed && isOverdue(t.due_date) ? `<span class="badge-overdue">Просрочено</span>` : ''}
               </div>
+              ${t.due_date && !t.is_completed ? `<a class="ext-link" href="${escapeHtml(buildGoogleCalendarUrl({ title: t.title, date: t.due_date, details: t.description || '' }))}" target="_blank" rel="noopener">${ICON_CALENDAR} В Google Календарь</a>` : ''}
               ${!t.is_completed ? `
                 <select id="complete-who-${escapeHtml(t.id)}" class="select-inline">
                   <option value="" ${defaultWho === '' ? 'selected' : ''}>Кто выполнил</option>
@@ -419,7 +855,8 @@
           <input id="new-task" placeholder="Название дела">
           <textarea id="new-task-desc" placeholder="Описание (необязательно)" rows="2"></textarea>
           <div class="field-row">
-            <input id="new-task-due" type="date">
+            <input type="hidden" id="new-task-due" value="">
+            <button type="button" id="new-task-due-btn" class="picker-trigger is-empty" onclick="pickFieldDate('new-task-due', 'new-task-due-btn')">Выбрать дату</button>
             <select id="new-task-assign">
               <option value="Общее">Общее</option>
               <option value="Анна">Анна</option>
@@ -435,9 +872,11 @@
 
       activeUnsub = onSnapshot(query(collection(db, 'tasks'), orderBy('created_at', 'desc')), (snap) => {
         const tasks = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        cachedTasksForReminders = tasks;
         tasksMap.clear();
         tasks.forEach(t => tasksMap.set(t.id, t));
         renderTasksList(tasks);
+        checkReminders();
       }, (e) => {
         showToast('Ошибка: ' + e.message, 'error');
       });
@@ -461,6 +900,8 @@
         document.getElementById('new-task').value = '';
         document.getElementById('new-task-desc').value = '';
         document.getElementById('new-task-due').value = '';
+        const dueBtn = document.getElementById('new-task-due-btn');
+        if (dueBtn) { dueBtn.textContent = 'Выбрать дату'; dueBtn.classList.add('is-empty'); }
       } catch (e) {
         showToast('Ошибка: ' + e.message, 'error');
       } finally {
@@ -831,6 +1272,171 @@
       }
     };
 
+    function renderEventsList(events) {
+      const card = document.getElementById('events-list-card');
+      if (!card) return;
+      const today = getLocalToday();
+      const sorted = [...events].sort((a, b) => {
+        const aPast = a.date && a.date < today ? 1 : 0;
+        const bPast = b.date && b.date < today ? 1 : 0;
+        if (aPast !== bPast) return aPast - bPast;
+        const ak = `${a.date || '9999-99-99'} ${a.time || '23:59'}`;
+        const bk = `${b.date || '9999-99-99'} ${b.time || '23:59'}`;
+        return ak.localeCompare(bk);
+      });
+
+      card.innerHTML = `
+        <div class="card-head">
+          <h3>Мероприятия</h3>
+          <span class="meta-mono">${events.length}</span>
+        </div>
+        ${sorted.length ? sorted.map(ev => {
+          const href = safeUrl(ev.link);
+          const gcalUrl = ev.date ? buildGoogleCalendarUrl({
+            title: ev.title,
+            date: ev.date,
+            time: ev.time,
+            location: ev.location,
+            details: href ? `Ссылка: ${href}` : ''
+          }) : '';
+          const att = ev.attachment;
+          const isImg = att && att.type && att.type.startsWith('image/');
+          return `
+          <div class="item item-col">
+            <div class="item-top">
+              <strong class="row-title" onclick="editEvent('${escapeHtml(ev.id)}')">${escapeHtml(ev.title)}</strong>
+              <button class="icon-btn-del" onclick="deleteEvent('${escapeHtml(ev.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+            </div>
+            <div class="row-meta">
+              ${ev.date ? `<span class="meta-mono">${escapeHtml(formatDisplayDate(ev.date))}${ev.time ? ' · ' + escapeHtml(ev.time) : ''}</span>` : (ev.time ? `<span class="meta-mono">${escapeHtml(ev.time)}</span>` : '')}
+              ${ev.location ? `<span>${escapeHtml(ev.location)}</span>` : ''}
+            </div>
+            ${att && att.dataUrl ? (isImg
+              ? `<a href="${att.dataUrl}" download="${escapeHtml(att.name || 'photo.jpg')}" class="event-photo-wrap"><img src="${att.dataUrl}" alt="${escapeHtml(ev.title)}" class="event-photo"></a>`
+              : `<a href="${att.dataUrl}" download="${escapeHtml(att.name || 'file')}" class="ext-link">${ICON_FILE} ${escapeHtml(att.name || 'Файл')}</a>`
+            ) : ''}
+            <div class="event-links">
+              ${href ? `<a class="ext-link" href="${escapeHtml(href)}" target="_blank" rel="noopener">Ссылка ${ICON_LINK}</a>` : ''}
+              ${gcalUrl ? `<a class="ext-link" href="${escapeHtml(gcalUrl)}" target="_blank" rel="noopener">${ICON_CALENDAR} В Google Календарь</a>` : ''}
+            </div>
+          </div>
+        `;
+        }).join('') : '<p class="empty-note">Нет мероприятий</p>'}
+      `;
+    }
+
+    function loadEvents() {
+      const leadLabel = formatLeadLabel(getNotifLeadMinutes());
+      document.getElementById('content').innerHTML = `
+        <div class="card">
+          <div class="card-head">
+            <h3>Новое мероприятие</h3>
+            <button type="button" class="btn-compact btn-secondary-inline" onclick="openNotifSettings()">Напоминание: ${escapeHtml(leadLabel)}</button>
+          </div>
+          <input id="new-event-title" placeholder="Название">
+          <div class="field-row">
+            <input type="hidden" id="new-event-date" value="">
+            <button type="button" id="new-event-date-btn" class="picker-trigger is-empty" onclick="pickFieldDate('new-event-date', 'new-event-date-btn')">Выбрать дату</button>
+            <input type="hidden" id="new-event-time" value="">
+            <button type="button" id="new-event-time-btn" class="picker-trigger is-empty" onclick="pickFieldTime('new-event-time', 'new-event-time-btn')">Выбрать время</button>
+          </div>
+          <input id="new-event-place" placeholder="Место">
+          <input id="new-event-link" placeholder="Ссылка (необязательно)">
+          <label class="file-picker">
+            <input id="new-event-file" type="file" accept="image/*,.pdf,.doc,.docx,.txt" onchange="onEventFileSelected(this)">
+            <span id="new-event-file-label">Прикрепить фото или файл (до 500 КБ)</span>
+          </label>
+          <button class="btn" onclick="addEvent(this)">Добавить</button>
+        </div>
+        <div class="card" id="events-list-card">
+          <div class="state-msg">Загрузка...</div>
+        </div>
+      `;
+
+      activeUnsub = onSnapshot(query(collection(db, 'events'), orderBy('created_at', 'desc')), (snap) => {
+        const events = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        cachedEventsForReminders = events;
+        eventsMap.clear();
+        events.forEach(ev => eventsMap.set(ev.id, ev));
+        renderEventsList(events);
+        checkReminders();
+      }, (e) => {
+        showToast('Ошибка: ' + e.message, 'error');
+      });
+    }
+
+    window.onEventFileSelected = (input) => {
+      const lbl = document.getElementById('new-event-file-label');
+      if (!lbl) return;
+      lbl.textContent = input.files && input.files[0] ? input.files[0].name : 'Прикрепить фото или файл (до 500 КБ)';
+    };
+
+    window.addEvent = async (btn) => {
+      const title = document.getElementById('new-event-title').value.trim();
+      const date = document.getElementById('new-event-date').value || null;
+      const time = document.getElementById('new-event-time').value || null;
+      const location = document.getElementById('new-event-place').value.trim() || null;
+      const link = document.getElementById('new-event-link').value.trim() || null;
+      const fileInput = document.getElementById('new-event-file');
+      const file = fileInput && fileInput.files ? fileInput.files[0] : null;
+      if (!title) return showToast('Введите название', 'error');
+
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Добавляем...';
+      }
+      try {
+        const attachment = await readAttachmentFile(file);
+        await addDoc(collection(db, 'events'), {
+          title, date, time, location, link, attachment, created_at: serverTimestamp()
+        });
+        document.getElementById('new-event-title').value = '';
+        document.getElementById('new-event-date').value = '';
+        document.getElementById('new-event-time').value = '';
+        document.getElementById('new-event-place').value = '';
+        document.getElementById('new-event-link').value = '';
+        if (fileInput) fileInput.value = '';
+        const dBtn = document.getElementById('new-event-date-btn');
+        if (dBtn) { dBtn.textContent = 'Выбрать дату'; dBtn.classList.add('is-empty'); }
+        const tBtn = document.getElementById('new-event-time-btn');
+        if (tBtn) { tBtn.textContent = 'Выбрать время'; tBtn.classList.add('is-empty'); }
+        const fLbl = document.getElementById('new-event-file-label');
+        if (fLbl) fLbl.textContent = 'Прикрепить фото или файл (до 500 КБ)';
+      } catch (e) {
+        showToast('Ошибка: ' + e.message, 'error');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Добавить';
+        }
+      }
+    };
+
+    window.editEvent = async (id) => {
+      const ev = eventsMap.get(id);
+      if (!ev) return;
+      const res = await showEditModal('Редактировать мероприятие', [
+        { name: 'title', label: 'Название', type: 'text', value: ev.title || '', required: true },
+        { name: 'date', label: 'Дата', type: 'date', value: ev.date || '' },
+        { name: 'time', label: 'Время', type: 'time', value: ev.time || '' },
+        { name: 'location', label: 'Место', type: 'text', value: ev.location || '' },
+        { name: 'link', label: 'Ссылка', type: 'text', value: ev.link || '' }
+      ]);
+      if (!res) return;
+      await updateDoc(doc(db, 'events', id), {
+        title: res.title,
+        date: res.date || null,
+        time: res.time || null,
+        location: res.location || null,
+        link: res.link || null
+      });
+    };
+
+    window.deleteEvent = async (id) => {
+      if (!await showConfirm('Удалить мероприятие', 'Мероприятие будет удалено из списка.')) return;
+      await deleteDoc(doc(db, 'events', id));
+    };
+
     function renderIdeasList(ideas) {
       const card = document.getElementById('ideas-list-card');
       if (!card) return;
@@ -930,8 +1536,14 @@
         document.getElementById('auth').classList.add('hidden');
         document.getElementById('app').classList.remove('hidden');
         window.showTab('home');
+        startReminderLoop();
+        onSnapshot(collection(db, 'events'), (snap) => {
+          cachedEventsForReminders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+          checkReminders();
+        });
       } else {
         clearListener();
+        if (reminderTimer) { clearInterval(reminderTimer); reminderTimer = null; }
         document.getElementById('auth').classList.remove('hidden');
         document.getElementById('app').classList.add('hidden');
       }
@@ -1421,22 +2033,22 @@
       max-width: 560px;
       margin: 0 auto;
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
-      gap: 4px;
-      padding: 8px 8px calc(10px + env(safe-area-inset-bottom));
+      grid-template-columns: repeat(6, 1fr);
+      gap: 2px;
+      padding: 8px 6px calc(10px + env(safe-area-inset-bottom));
     }
 
     .nav-btn {
       background: none;
       border: none;
       color: var(--text-muted);
-      font-size: 12px;
+      font-size: 11px;
       font-weight: 500;
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 4px;
-      padding: 6px 4px;
+      padding: 6px 2px;
       border-radius: 10px;
       cursor: pointer;
       transition: color 150ms var(--ease), background-color 150ms var(--ease);
@@ -1614,6 +2226,185 @@
     }
 
     .toast-close:hover { color: var(--text); }
+
+    .picker-trigger {
+      width: 100%;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-raised);
+      color: var(--text);
+      margin-bottom: 12px;
+      font-size: 14px;
+      text-align: left;
+      cursor: pointer;
+      transition: border-color 150ms var(--ease);
+    }
+
+    .picker-trigger.is-empty {
+      color: var(--text-muted);
+    }
+
+    .picker-trigger:hover {
+      border-color: var(--accent);
+    }
+
+    .picker-backdrop {
+      z-index: 260;
+    }
+
+    .picker-panel {
+      max-width: 360px;
+    }
+
+    .cal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+
+    .cal-month {
+      font-size: 15px;
+      font-weight: 500;
+    }
+
+    .cal-weekdays {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 4px;
+      margin-bottom: 6px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .cal-grid {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 4px;
+      margin-bottom: 12px;
+    }
+
+    .cal-day {
+      height: 36px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text);
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+      transition: background-color 150ms var(--ease), color 150ms var(--ease);
+    }
+
+    .cal-day:hover {
+      background: var(--surface-raised);
+    }
+
+    .cal-day.is-today {
+      border-color: var(--border-strong);
+      color: var(--accent);
+    }
+
+    .cal-day.is-selected {
+      background: var(--accent);
+      color: #161513;
+      font-weight: 600;
+    }
+
+    .cal-quick {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    .time-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+
+    .time-preview {
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 18px;
+      font-weight: 500;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .time-section-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+
+    .time-grid {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 4px;
+      margin-bottom: 12px;
+    }
+
+    .time-cell {
+      height: 32px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-raised);
+      color: var(--text);
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+    }
+
+    .time-cell.is-selected {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #161513;
+      font-weight: 600;
+    }
+
+    .file-picker {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px dashed var(--border-strong);
+      background: var(--surface-raised);
+      color: var(--text-secondary);
+      font-size: 13px;
+      margin-bottom: 12px;
+      cursor: pointer;
+    }
+
+    .file-picker input[type="file"] {
+      display: none;
+    }
+
+    .event-photo-wrap {
+      display: block;
+      margin-top: 8px;
+    }
+
+    .event-photo {
+      display: block;
+      max-width: 100%;
+      max-height: 200px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      object-fit: cover;
+    }
+
+    .event-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 4px;
+    }
   </style>
 </head>
 <body>
@@ -1639,6 +2430,9 @@
           <button class="icon-btn icon-btn-accent install-trigger hidden" onclick="installPWA()" aria-label="Установить приложение">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
             <span>Установить</span>
+          </button>
+          <button class="icon-btn" onclick="openNotifSettings()" aria-label="Уведомления">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
           </button>
           <button class="icon-btn" onclick="toggleTheme()" aria-label="Сменить тему">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
@@ -1672,6 +2466,10 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/></svg>
           <span>Места</span>
         </button>
+        <button class="nav-btn" data-tab="events" onclick="showTab('events')">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></svg>
+          <span>События</span>
+        </button>
         <button class="nav-btn" data-tab="ideas" onclick="showTab('ideas')">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>
           <span>Идеи</span>
@@ -1689,6 +2487,7 @@
   </div>
 
   <div id="app-modal" class="modal-backdrop" role="dialog" aria-modal="true"></div>
+  <div id="picker-modal" class="modal-backdrop picker-backdrop" role="dialog" aria-modal="true"></div>
   <div id="toast-container" class="toast-stack" aria-live="polite"></div>
 </body>
 </html>
