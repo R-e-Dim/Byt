@@ -390,7 +390,7 @@
             await reg.showNotification(title, {
               body,
               icon: 'icon-192.png',
-              badge: 'icon-192.png',
+              badge: 'badge-96.png',
               tag: tag || 'byt-reminder'
             });
             return;
@@ -467,22 +467,24 @@
       const supported = 'Notification' in window;
       const perm = supported ? Notification.permission : 'unsupported';
       const permText = perm === 'granted' ? 'Включены' : perm === 'denied' ? 'Заблокированы в браузере' : perm === 'default' ? 'Не включены' : 'Не поддерживаются';
-      const lead = String(getNotifLeadMinutes());
+      let lead = getNotifLeadMinutes();
+      const options = [
+        { min: 0, label: 'В момент начала' },
+        { min: 15, label: 'За 15 минут' },
+        { min: 30, label: 'За 30 минут' },
+        { min: 60, label: 'За 1 час' },
+        { min: 120, label: 'За 2 часа' },
+        { min: 1440, label: 'За 1 день' }
+      ];
 
       modal.innerHTML = `
         <div class="modal-panel">
           <h3 class="modal-title">Уведомления</h3>
           <p class="modal-text">Статус: <strong>${permText}</strong>. Напоминания срабатывают при открытом или фоновом PWA; для системных пушей в фоне можно добавить событие в Google Календарь.</p>
-          <label class="field-label">За сколько напоминать
-            <select id="notif-lead-select">
-              <option value="0" ${lead === '0' ? 'selected' : ''}>В момент начала</option>
-              <option value="15" ${lead === '15' ? 'selected' : ''}>За 15 минут</option>
-              <option value="30" ${lead === '30' ? 'selected' : ''}>За 30 минут</option>
-              <option value="60" ${lead === '60' ? 'selected' : ''}>За 1 час</option>
-              <option value="120" ${lead === '120' ? 'selected' : ''}>За 2 часа</option>
-              <option value="1440" ${lead === '1440' ? 'selected' : ''}>За 1 день</option>
-            </select>
-          </label>
+          <div class="time-section-label">За сколько напоминать</div>
+          <div class="choice-grid">
+            ${options.map((o) => `<button type="button" class="choice-chip ${o.min === lead ? 'is-selected' : ''}" data-lead="${o.min}">${o.label}</button>`).join('')}
+          </div>
           ${supported && perm !== 'granted' ? `<button type="button" class="btn" id="notif-req-btn" style="margin-bottom:8px;">Включить уведомления</button>` : ''}
           ${supported && perm === 'granted' ? `<button type="button" class="btn btn-secondary" id="notif-test-btn" style="margin-bottom:8px;">Проверить уведомление</button>` : ''}
           <button type="button" class="btn btn-secondary" id="notif-close-btn">Закрыть</button>
@@ -498,11 +500,17 @@
       document.addEventListener('keydown', onKey);
       modal.onclick = (e) => { if (e.target === modal) close(); };
 
-      modal.querySelector('#notif-lead-select').onchange = (e) => {
-        localStorage.setItem('byt-notif-lead-min', e.target.value);
-        showToast(`Напоминание: ${formatLeadLabel(Number(e.target.value))}`, 'info');
-        checkReminders();
-      };
+      modal.querySelectorAll('[data-lead]').forEach((btn) => {
+        btn.onclick = () => {
+          lead = Number(btn.dataset.lead);
+          localStorage.setItem('byt-notif-lead-min', String(lead));
+          modal.querySelectorAll('[data-lead]').forEach((b) => b.classList.toggle('is-selected', Number(b.dataset.lead) === lead));
+          const evBtn = document.getElementById('events-notif-btn');
+          if (evBtn) evBtn.textContent = `Напоминание: ${formatLeadLabel(lead)}`;
+          showToast(`Напоминание: ${formatLeadLabel(lead)}`, 'info');
+          checkReminders();
+        };
+      });
 
       const reqBtn = modal.querySelector('#notif-req-btn');
       if (reqBtn) {
@@ -1136,8 +1144,10 @@
             <option value="">Выберите город</option>
           </select>
           <input id="new-place-city" placeholder="Город (или выберите выше)" oninput="onCityChange(this.value)">
-          <input id="new-place-address" placeholder="Адрес" oninput="searchAddress(this.value)" list="address-suggestions">
-          <datalist id="address-suggestions"></datalist>
+          <div class="addr-wrap">
+            <input id="new-place-address" placeholder="Адрес по РФ" autocomplete="off" oninput="searchAddress(this.value, 'new-place-address', 'place-addr-dd', 'new-place-city')">
+            <div id="place-addr-dd" class="addr-dropdown hidden"></div>
+          </div>
           <button class="btn" onclick="addPlace(this)">Добавить</button>
         </div>
         <div class="card" id="places-list-card">
@@ -1167,24 +1177,64 @@
     }
 
     let addressTimeout;
-    window.searchAddress = (query) => {
+    function formatRuAddress(item) {
+      const a = item.address || {};
+      const city = a.city || a.town || a.village || a.hamlet || a.state || '';
+      const road = a.road || a.pedestrian || a.footway || '';
+      const house = a.house_number || '';
+      const name = item.name && item.name !== road ? item.name : '';
+      const streetPart = [road, house].filter(Boolean).join(', ');
+      const main = [name, streetPart, city].filter(Boolean).join(' · ');
+      return main || item.display_name;
+    }
+
+    window.pickAddressOption = (inputId, ddId, val) => {
+      const input = document.getElementById(inputId);
+      const dd = document.getElementById(ddId);
+      if (input) input.value = val;
+      if (dd) { dd.innerHTML = ''; dd.classList.add('hidden'); }
+    };
+
+    window.searchAddress = (query, inputId = 'new-place-address', ddId = 'place-addr-dd', cityInputId = 'new-place-city') => {
       clearTimeout(addressTimeout);
-      if (!query || query.length < 3) return;
-      const city = document.getElementById('new-place-city').value || '';
-      const fullQuery = city ? `${query}, ${city}` : query;
+      const dd = document.getElementById(ddId);
+      if (!query || query.trim().length < 3) {
+        if (dd) { dd.innerHTML = ''; dd.classList.add('hidden'); }
+        return;
+      }
+      const cityEl = cityInputId ? document.getElementById(cityInputId) : null;
+      const city = cityEl ? cityEl.value.trim() : '';
+      const fullQuery = city ? `${query.trim()}, ${city}` : query.trim();
       addressTimeout = setTimeout(async () => {
         try {
-          const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(fullQuery)}&limit=5`);
+          const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=ru&accept-language=ru&limit=5&q=${encodeURIComponent(fullQuery)}`;
+          const res = await fetch(url);
           const data = await res.json();
-          const datalist = document.getElementById('address-suggestions');
-          if (datalist) {
-            datalist.innerHTML = data.map(item => `<option value="${escapeHtml(item.display_name)}">`).join('');
+          if (!dd) return;
+          if (!data || !data.length) {
+            dd.innerHTML = '';
+            dd.classList.add('hidden');
+            return;
           }
+          dd.innerHTML = data.map((item) => {
+            const label = formatRuAddress(item);
+            return `<button type="button" class="addr-option" data-val="${escapeHtml(label)}">${escapeHtml(label)}</button>`;
+          }).join('');
+          dd.querySelectorAll('.addr-option').forEach((btn) => {
+            btn.onclick = () => window.pickAddressOption(inputId, ddId, btn.dataset.val);
+          });
+          dd.classList.remove('hidden');
         } catch (e) {
           console.log('Address search error', e);
         }
-      }, 500);
+      }, 400);
     };
+
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.addr-wrap')) {
+        document.querySelectorAll('.addr-dropdown').forEach((dd) => dd.classList.add('hidden'));
+      }
+    });
 
     window.openMapModal = () => {
       const modal = document.getElementById('map-modal');
@@ -1331,7 +1381,7 @@
         <div class="card">
           <div class="card-head">
             <h3>Новое мероприятие</h3>
-            <button type="button" class="btn-compact btn-secondary-inline" onclick="openNotifSettings()">Напоминание: ${escapeHtml(leadLabel)}</button>
+            <button type="button" id="events-notif-btn" class="btn-compact btn-secondary-inline" onclick="openNotifSettings()">Напоминание: ${escapeHtml(leadLabel)}</button>
           </div>
           <input id="new-event-title" placeholder="Название">
           <div class="field-row">
@@ -1340,7 +1390,10 @@
             <input type="hidden" id="new-event-time" value="">
             <button type="button" id="new-event-time-btn" class="picker-trigger is-empty" onclick="pickFieldTime('new-event-time', 'new-event-time-btn')">Выбрать время</button>
           </div>
-          <input id="new-event-place" placeholder="Место">
+          <div class="addr-wrap">
+            <input id="new-event-place" placeholder="Место или адрес по РФ" autocomplete="off" oninput="searchAddress(this.value, 'new-event-place', 'event-addr-dd', '')">
+            <div id="event-addr-dd" class="addr-dropdown hidden"></div>
+          </div>
           <input id="new-event-link" placeholder="Ссылка (необязательно)">
           <label class="file-picker">
             <input id="new-event-file" type="file" accept="image/*,.pdf,.doc,.docx,.txt" onchange="onEventFileSelected(this)">
@@ -2404,6 +2457,70 @@
       flex-wrap: wrap;
       gap: 12px;
       margin-top: 4px;
+    }
+
+    .choice-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .choice-chip {
+      height: 38px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-raised);
+      color: var(--text-secondary);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 150ms var(--ease), color 150ms var(--ease), background-color 150ms var(--ease);
+    }
+
+    .choice-chip.is-selected {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .addr-wrap {
+      position: relative;
+    }
+
+    .addr-dropdown {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: calc(100% - 8px);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      z-index: 150;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+
+    .addr-option {
+      display: block;
+      width: 100%;
+      padding: 10px 12px;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      background: transparent;
+      color: var(--text);
+      font-size: 13px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .addr-option:last-child {
+      border-bottom: none;
+    }
+
+    .addr-option:hover {
+      background: var(--surface-raised);
     }
   </style>
 </head>
