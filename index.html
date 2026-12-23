@@ -124,14 +124,19 @@
           if (f.type === 'textarea') {
             control = `<textarea name="${escapeHtml(f.name)}" rows="3" placeholder="${escapeHtml(f.placeholder || '')}">${escapeHtml(val)}</textarea>`;
           } else if (f.type === 'select') {
-            control = `<select name="${escapeHtml(f.name)}">${(f.options || []).map((o) => `<option value="${escapeHtml(o)}" ${o === val ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('')}</select>`;
+            control = `<select name="${escapeHtml(f.name)}">${(f.options || []).map((o) => {
+              const optVal = typeof o === 'object' ? o.value : o;
+              const optLabel = typeof o === 'object' ? o.label : o;
+              return `<option value="${escapeHtml(optVal)}" ${optVal === val ? 'selected' : ''}>${escapeHtml(optLabel)}</option>`;
+            }).join('')}</select>`;
           } else if (f.type === 'date' || f.type === 'time') {
             const labelText = val ? (f.type === 'date' ? formatDisplayDate(val) : val) : (f.type === 'date' ? 'Выбрать дату' : 'Выбрать время');
             control = `<input type="hidden" name="${escapeHtml(f.name)}" value="${escapeHtml(val)}"><button type="button" class="picker-trigger ${val ? '' : 'is-empty'}" data-picker-type="${f.type}" data-picker-name="${escapeHtml(f.name)}">${escapeHtml(labelText)}</button>`;
           } else {
             control = `<input type="${escapeHtml(f.type || 'text')}" name="${escapeHtml(f.name)}" value="${escapeHtml(val)}" placeholder="${escapeHtml(f.placeholder || '')}">`;
           }
-          return `<label class="field-label">${escapeHtml(f.label)}${control}</label>`;
+          const showWhenAttr = f.showWhen ? ` data-show-field="${escapeHtml(f.showWhen.field)}" data-show-value="${escapeHtml(f.showWhen.value)}"` : '';
+          return `<label class="field-label"${showWhenAttr}>${escapeHtml(f.label)}${control}</label>`;
         }).join('');
 
         modal.innerHTML = `
@@ -158,6 +163,17 @@
         modal.querySelector('[data-action="cancel"]').onclick = () => close(null);
 
         const form = modal.querySelector('#app-edit-form');
+        const updateConditionalFields = () => {
+          form.querySelectorAll('[data-show-field]').forEach((labelEl) => {
+            const depName = labelEl.dataset.showField;
+            const depVal = labelEl.dataset.showValue;
+            const depEl = form.elements[depName];
+            const visible = depEl && depEl.value === depVal;
+            labelEl.style.display = visible ? '' : 'none';
+          });
+        };
+        updateConditionalFields();
+        form.addEventListener('change', updateConditionalFields);
         form.querySelectorAll('.picker-trigger').forEach((btn) => {
           btn.onclick = async () => {
             const name = btn.dataset.pickerName;
@@ -1535,6 +1551,57 @@
       await deleteDoc(doc(db, 'events', id));
     };
 
+    let allIdeas = [];
+
+    window.toggleNewIdeaSeason = () => {
+      const typeEl = document.getElementById('new-idea-type');
+      const wrap = document.getElementById('new-idea-season-wrap');
+      const seasonEl = document.getElementById('new-idea-season');
+      if (!typeEl || !wrap) return;
+      if (typeEl.value === 'Снять') {
+        wrap.style.display = '';
+      } else {
+        wrap.style.display = 'none';
+        if (seasonEl) seasonEl.value = '';
+      }
+    };
+
+    window.applyIdeasFilters = () => {
+      const q = (document.getElementById('ideas-search')?.value || '').trim().toLowerCase();
+      const typeFilter = document.getElementById('ideas-filter-type')?.value || '';
+      const seasonFilter = document.getElementById('ideas-filter-season')?.value || '';
+      const statusFilter = document.getElementById('ideas-filter-status')?.value || '';
+
+      const seasonFilterEl = document.getElementById('ideas-filter-season');
+      if (seasonFilterEl) {
+        seasonFilterEl.style.display = (!typeFilter || typeFilter === 'Снять') ? '' : 'none';
+        if (typeFilter && typeFilter !== 'Снять' && seasonFilterEl.value) {
+          seasonFilterEl.value = '';
+        }
+      }
+
+      const filtered = allIdeas.filter(i => {
+        if (q) {
+          const hay = ((i.title || '') + ' ' + (i.description || '')).toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        if (typeFilter === '__none__') {
+          if (i.type) return false;
+        } else if (typeFilter) {
+          if (i.type !== typeFilter) return false;
+        }
+        if (seasonFilter && (!typeFilter || typeFilter === 'Снять')) {
+          if (i.season !== seasonFilter) return false;
+        }
+        if (statusFilter === 'active' && i.is_completed) return false;
+        if (statusFilter === 'done' && !i.is_completed) return false;
+        return true;
+      });
+
+      filtered.sort((a, b) => Number(!!a.is_completed) - Number(!!b.is_completed));
+      renderIdeasList(filtered);
+    };
+
     function renderIdeasList(ideas) {
       const card = document.getElementById('ideas-list-card');
       if (!card) return;
@@ -1545,13 +1612,18 @@
         </div>
         ${ideas.length ? ideas.map(i => {
           const href = safeUrl(i.source_link);
+          const badges = [];
+          if (i.type) badges.push(`<span class="meta-mono" style="background:rgba(255,255,255,0.08);padding:2px 8px;border-radius:999px;">${escapeHtml(i.type)}</span>`);
+          if (i.type === 'Снять' && i.season) badges.push(`<span class="meta-mono" style="background:rgba(255,152,0,0.16);color:#ffb74d;padding:2px 8px;border-radius:999px;">${escapeHtml(i.season)}</span>`);
           return `
           <div class="item item-col">
-            <div class="item-top">
-              <strong class="row-title" onclick="editIdea('${escapeHtml(i.id)}')">${escapeHtml(i.title)}</strong>
+            <div class="item-top" style="align-items:center;gap:10px;">
+              <input type="checkbox" class="check" ${i.is_completed ? 'checked' : ''} onchange="toggleIdeaDone('${escapeHtml(i.id)}', this.checked)" aria-label="Отметить как выполненную">
+              <strong class="row-title ${i.is_completed ? 'is-done' : ''}" style="flex:1;" onclick="editIdea('${escapeHtml(i.id)}')">${escapeHtml(i.title)}</strong>
               <button class="icon-btn-del" onclick="deleteIdea('${escapeHtml(i.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
             </div>
-            ${i.description ? `<p class="row-desc">${escapeHtml(i.description)}</p>` : ''}
+            ${badges.length ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">${badges.join('')}</div>` : ''}
+            ${i.description ? `<p class="row-desc" style="${i.is_completed ? 'opacity:0.6;' : ''}">${escapeHtml(i.description)}</p>` : ''}
             ${href ? `<a class="ext-link" href="${escapeHtml(href)}" target="_blank" rel="noopener">Источник ${ICON_LINK}</a>` : ''}
           </div>
         `;
@@ -1564,9 +1636,47 @@
         <div class="card">
           <div class="card-head"><h3>Добавить идею</h3></div>
           <input id="new-idea" placeholder="Название">
+          <select id="new-idea-type" onchange="toggleNewIdeaSeason()">
+            <option value="">Тип (не выбран)</option>
+            <option value="Сделать">Сделать</option>
+            <option value="Снять">Снять</option>
+          </select>
+          <div id="new-idea-season-wrap" style="display:none;">
+            <select id="new-idea-season">
+              <option value="">Сезон (не выбран)</option>
+              <option value="Весна">Весна</option>
+              <option value="Зима">Зима</option>
+              <option value="Лето">Лето</option>
+              <option value="Осень">Осень</option>
+            </select>
+          </div>
           <textarea id="new-idea-desc" placeholder="Описание" rows="2"></textarea>
           <input id="new-idea-link" placeholder="Ссылка">
           <button class="btn" onclick="addIdea(this)">Добавить</button>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Поиск и фильтр</h3></div>
+          <input id="ideas-search" placeholder="Поиск по названию или описанию..." oninput="applyIdeasFilters()">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <select id="ideas-filter-type" onchange="applyIdeasFilters()" style="flex:1;min-width:120px;">
+              <option value="">Все типы</option>
+              <option value="Снять">Снять</option>
+              <option value="Сделать">Сделать</option>
+              <option value="__none__">Без типа</option>
+            </select>
+            <select id="ideas-filter-season" onchange="applyIdeasFilters()" style="flex:1;min-width:120px;">
+              <option value="">Все сезоны</option>
+              <option value="Весна">Весна</option>
+              <option value="Зима">Зима</option>
+              <option value="Лето">Лето</option>
+              <option value="Осень">Осень</option>
+            </select>
+            <select id="ideas-filter-status" onchange="applyIdeasFilters()" style="flex:1;min-width:120px;">
+              <option value="">Все статусы</option>
+              <option value="active">Активные</option>
+              <option value="done">Выполненные</option>
+            </select>
+          </div>
         </div>
         <div class="card" id="ideas-list-card">
           <div class="state-msg">Загрузка...</div>
@@ -1574,10 +1684,10 @@
       `;
 
       activeUnsub = onSnapshot(query(collection(db, 'ideas'), orderBy('created_at', 'desc')), (snap) => {
-        const ideas = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        allIdeas = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         ideasMap.clear();
-        ideas.forEach(i => ideasMap.set(i.id, i));
-        renderIdeasList(ideas);
+        allIdeas.forEach(i => ideasMap.set(i.id, i));
+        applyIdeasFilters();
       }, (e) => {
         showToast('Ошибка: ' + e.message, 'error');
       });
@@ -1585,6 +1695,8 @@
 
     window.addIdea = async (btn) => {
       const title = document.getElementById('new-idea').value.trim();
+      const type = document.getElementById('new-idea-type').value || null;
+      const season = type === 'Снять' ? (document.getElementById('new-idea-season').value || null) : null;
       const desc = document.getElementById('new-idea-desc').value.trim() || null;
       const link = document.getElementById('new-idea-link').value.trim() || null;
       if (!title) return showToast('Введите название', 'error');
@@ -1593,8 +1705,19 @@
         btn.textContent = 'Добавляем...';
       }
       try {
-        await addDoc(collection(db, 'ideas'), { title, description: desc, source_link: link, created_at: serverTimestamp() });
+        await addDoc(collection(db, 'ideas'), {
+          title,
+          type,
+          season,
+          description: desc,
+          source_link: link,
+          is_completed: false,
+          created_at: serverTimestamp()
+        });
         document.getElementById('new-idea').value = '';
+        document.getElementById('new-idea-type').value = '';
+        document.getElementById('new-idea-season').value = '';
+        toggleNewIdeaSeason();
         document.getElementById('new-idea-desc').value = '';
         document.getElementById('new-idea-link').value = '';
       } catch (e) {
@@ -1607,17 +1730,53 @@
       }
     };
 
+    window.toggleIdeaDone = async (id, checked) => {
+      try {
+        await updateDoc(doc(db, 'ideas', id), { is_completed: !!checked });
+      } catch (e) {
+        showToast('Ошибка: ' + e.message, 'error');
+      }
+    };
+
     window.editIdea = async (id) => {
       const i = ideasMap.get(id);
       if (!i) return;
       const res = await showEditModal('Редактировать идею', [
         { name: 'title', label: 'Название', type: 'text', value: i.title || '', required: true },
+        {
+          name: 'type',
+          label: 'Тип',
+          type: 'select',
+          value: i.type || '',
+          options: [
+            { value: '', label: 'Не выбран' },
+            { value: 'Сделать', label: 'Сделать' },
+            { value: 'Снять', label: 'Снять' }
+          ]
+        },
+        {
+          name: 'season',
+          label: 'Сезон',
+          type: 'select',
+          value: i.season || '',
+          showWhen: { field: 'type', value: 'Снять' },
+          options: [
+            { value: '', label: 'Не выбран' },
+            { value: 'Весна', label: 'Весна' },
+            { value: 'Зима', label: 'Зима' },
+            { value: 'Лето', label: 'Лето' },
+            { value: 'Осень', label: 'Осень' }
+          ]
+        },
         { name: 'description', label: 'Описание', type: 'textarea', value: i.description || '' },
         { name: 'source_link', label: 'Ссылка', type: 'text', value: i.source_link || '' }
       ]);
       if (!res) return;
+      const newType = res.type || null;
       await updateDoc(doc(db, 'ideas', id), {
         title: res.title,
+        type: newType,
+        season: newType === 'Снять' ? (res.season || null) : null,
         description: res.description || null,
         source_link: res.source_link || null
       });
